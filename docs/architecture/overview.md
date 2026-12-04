@@ -50,6 +50,7 @@ See [ADR 0001](../decisions/0001-keep-python-sidecar.md) for why the backend sta
 | `services/ultrastar.py` | Writes the UltraStar `.txt` and the processing summary |
 | `services/midi_export.py` | MIDI export of the notes |
 | `services/karaoke_video.py` | Renders a karaoke MP4 from the saved editor chart, selected audio mix and visual settings |
+| `services/karaoke_extras.py` | Validates karaoke presets and video annotations, creates subtitles and chapters, and prepares background artwork |
 | `services/reference_comparison.py` | Compares output with a verified reference `.txt` (timing metrics) |
 | `services/audio_cleanup.py` | Mutes cleanup sections in the vocal track |
 | `services/backup_service.py` | Session backups |

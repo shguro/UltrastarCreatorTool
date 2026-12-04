@@ -44,6 +44,7 @@ Legend: ⏳ not tested · ✅ pass · ❌ fail
 - [ ] ⏳ Vocal separation (Demucs)
 - [ ] ⏳ Lyrics transcription (WhisperX)
 - [ ] ⏳ Change timing and text in the editor, then open Export and select Karaoke video. Try an automatic background palette, a fixed preset and a manual color override, as well as the pitch ball and manual mix sliders. Compare the preview clip with the same section of the saved MP4.
+- [ ] ⏳ Open Video preview from the editor, test a custom video-only break and a chorus marker, and compare the phone-width preview. Save a video preset and reload it on another project. Export a duet package with two mixes, a thumbnail, SRT and chapter timestamps.
 - [ ] ⏳ Generate Ultrastar files
 - [ ] ⏳ Piano roll editor opens with notes
 - [ ] ⏳ Audio plays in sync with notes

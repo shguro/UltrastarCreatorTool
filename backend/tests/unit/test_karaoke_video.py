@@ -80,6 +80,29 @@ def test_bouncing_dot_moves_to_words_on_the_wrapped_row():
     assert any(r"\move(" in line for line in dots)
 
 
+def test_word_spacing_adjusts_lyrics_and_marker_landings_without_retiming():
+    timings = [syllable("First ", 2, 2.5), syllable(" second", 2.5, 3),
+               syllable("Next line", 4, 5, line=1)]
+
+    def render(spacing, mode):
+        layout = select_layout({"word_spacing": spacing})
+        return build_subtitles(timings, "", "", 6, mode, layout=layout)
+
+    for mode in ("syllables", "words"):
+        narrow = render(40, mode)
+        wide = render(180, mode)
+        assert wide == narrow.replace(r"\fscx40", r"\fscx180")
+        assert r"First{\fscx40}\h{\fscx100}" in narrow and r"Next{\fscx40}\h{\fscx100}line" in narrow
+
+    def distance(spacing):
+        points = re.findall(r"\\pos\((\d+),\d+\).*●", render(spacing, "dot"))
+        return int(points[1]) - int(points[0])
+
+    assert distance(40) < distance(100) < distance(180)
+    with pytest.raises(ExportTargetError, match="Word spacing"):
+        select_layout({"word_spacing": 0})
+
+
 def test_full_phrase_visibility_can_be_limited_to_the_sung_row():
     timings = [syllable("Karaoke ", 1 + index / 4, 1 + (index + 1) / 4) for index in range(10)]
     full = build_subtitles(timings, "", "", 6).splitlines()
@@ -288,3 +311,29 @@ def test_failed_encode_keeps_the_previous_video_and_cleans_up(tmp_path, monkeypa
         render_video("ffmpeg", AudioMix("instrumental.wav"), "lyrics", output, 3)
     assert output.read_bytes() == b"previous"
     assert list(tmp_path.iterdir()) == [output]
+
+
+def test_still_background_is_decoded_once_and_reused_at_song_timestamps(tmp_path, monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+
+    image = BytesIO()
+    Image.new("RGB", (192, 108), "white").save(image, format="PNG")
+
+    def encode(command, *, cwd, **kwargs):
+        image_input = command.index("background.png")
+        assert command[image_input - 7:image_input] == [
+            "-f", "image2", "-framerate", "30", "-pattern_type", "none", "-i",
+        ]
+        assert "-loop" not in command
+        filters = command[command.index("-vf") + 1].split(",")
+        assert filters[:5] == ["format=yuv420p", "loop=loop=-1:size=1:start=0", "settb=1/30",
+                               "setpts=N", "setpts=PTS+77/TB"]
+        assert filters[-2:] == ["ass=lyrics.ass", "setpts=PTS-STARTPTS"]
+        (cwd / "karaoke.mp4").write_bytes(b"encoded")
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", encode)
+    output = tmp_path / "preview.mp4"
+    render_video("ffmpeg", AudioMix("instrumental.wav"), "lyrics", output, 12, image.getvalue(), preview_start=77)
+    assert output.read_bytes() == b"encoded"

@@ -1978,14 +1978,71 @@ def _require_this_app(request: Request) -> None:
 
 
 _karaoke_jobs: dict[str, dict] = {}
-_KARAOKE_RENDERER_VERSION = 5
+_KARAOKE_RENDERER_VERSION = 7
+
+
+@app.get("/api/karaoke-presets")
+async def karaoke_presets():
+    from pathlib import Path
+    from services.karaoke_extras import load_presets
+
+    return load_presets(Path(_DATA_DIR) / "karaoke-presets.json")
+
+
+@app.post("/api/karaoke-presets")
+async def change_karaoke_presets(request: Request):
+    from pathlib import Path
+    from uuid import uuid4
+    from services.karaoke_extras import load_presets, preset_options, save_presets
+    from services.song_export import ExportTargetError
+
+    _require_this_app(request)
+    body = await request.json()
+    path = Path(_DATA_DIR) / "karaoke-presets.json"
+    presets = load_presets(path)
+    key = body.get("id")
+    if key is not None and (not isinstance(key, str) or key not in presets):
+        raise HTTPException(status_code=404, detail="Preset not found.")
+    if body.get("delete") is True and key:
+        del presets[key]
+    else:
+        name = body.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name) > 60:
+            raise HTTPException(status_code=400, detail="Enter a preset name of up to 60 characters.")
+        if key is None and len(presets) >= 100:
+            raise HTTPException(status_code=400, detail="You can save up to 100 video presets.")
+        try:
+            options = preset_options(body.get("options"))
+        except ExportTargetError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        key = key or uuid4().hex
+        presets[key] = {"name": name.strip(), "options": options}
+    save_presets(path, presets)
+    return {"id": key, "presets": presets}
+
+
+def _karaoke_artifact(session_id: str, suffix: str) -> str:
+    import re
+
+    generation = (sessions.get(session_id) or {}).get("karaoke_generation", "")
+    name = f"karaoke-{generation}" if isinstance(generation, str) and re.fullmatch(r"[a-f0-9]{32}", generation) else "karaoke"
+    return os.path.join(SESSIONS_DIR, session_id, f"{name}.{suffix}")
 
 
 def _karaoke_path(session_id: str) -> str:
-    return os.path.join(SESSIONS_DIR, session_id, "karaoke.mp4")
+    return _karaoke_artifact(session_id, "mp4")
 
 
-def _karaoke_source(session: dict, use_background: bool, mix: str = "instrumental") -> dict:
+def _karaoke_archive(session_id: str) -> str:
+    return _karaoke_artifact(session_id, "zip")
+
+
+def _karaoke_names(session: dict) -> list[str]:
+    duet = session.get("duet") or {}
+    return [duet.get("p1") or "Singer 1", duet.get("p2") or "Singer 2"]
+
+
+def _karaoke_source(session: dict, use_background: bool, mix: str = "instrumental", variants=(), intro_cover=False) -> dict:
     import hashlib
     from services.karaoke_video import MIX_TRACKS
 
@@ -2005,9 +2062,13 @@ def _karaoke_source(session: dict, use_background: bool, mix: str = "instrumenta
         "song": _song_base(session),
         "title": session.get("title") or "",
         "artist": session.get("artist") or "",
+        "names": _karaoke_names(session),
+        "annotations": session.get("karaoke_annotations") or {},
+        "variant_audio": {mode: [file_stamp(session.get(track)) for track in MIX_TRACKS[mode]] for mode in variants},
         "audio": file_stamp(session.get(backing)),
         **({"vocals": file_stamp(session.get(vocals[0]))} if vocals else {}),
         "background": file_stamp(session.get("bgimage_file")) if use_background else None,
+        "cover": file_stamp(session.get("cover_file")) if intro_cover else None,
     }
 
 
@@ -2016,7 +2077,8 @@ def _karaoke_is_current(session: dict) -> bool:
     if settings.get("renderer") != _KARAOKE_RENDERER_VERSION:
         return False
     return settings.get("source") == _karaoke_source(
-        session, settings.get("use_background", False), settings.get("mix", "instrumental")
+        session, settings.get("use_background", False), settings.get("mix", "instrumental"), settings.get("variants", ()),
+        (settings.get("extras") or {}).get("intro_cover", False),
     )
 
 
@@ -2032,14 +2094,68 @@ def _karaoke_ready(session_id: str) -> tuple[str, str]:
     return path, session["karaoke_filename"]
 
 
+def _karaoke_project_lines(session_id: str):
+    from services.karaoke_extras import describe_phrases
+    from services.karaoke_video import chart_tracks
+    from services.song_export import ExportTargetError
+
+    session = sessions.get(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    content = (session.get("result") or {}).get("ultrastar_content")
+    try:
+        tracks = chart_tracks(content) if content else []
+    except ExportTargetError:
+        tracks = []
+    return session, describe_phrases(tracks), len(tracks) > 1
+
+
+@app.get("/api/karaoke-video/{session_id}/lines")
+async def karaoke_video_lines(session_id: str):
+    session, phrases, duet = _karaoke_project_lines(session_id)
+    return {"phrases": phrases, "duet": duet, "names": _karaoke_names(session),
+            "annotations": session.get("karaoke_annotations") or {}}
+
+
+@app.post("/api/karaoke-video/{session_id}/lines")
+async def save_karaoke_video_lines(session_id: str, request: Request):
+    from services.karaoke_extras import validate_annotations
+    from services.song_export import ExportTargetError
+
+    _require_this_app(request)
+    values = await request.json()
+    session, phrases, _ = _karaoke_project_lines(session_id)
+    if session_id in _karaoke_jobs:
+        raise HTTPException(status_code=409, detail="Wait for the video render to finish.")
+    try:
+        session["karaoke_annotations"] = validate_annotations(values, phrases, session.get("karaoke_annotations") or {})
+    except ExportTargetError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    save_session(session_id)
+    return session["karaoke_annotations"]
+
+
+@app.get("/api/karaoke-video/{session_id}/chapters")
+async def karaoke_video_chapters(session_id: str, duet: str = "both"):
+    from services.karaoke_extras import chapter_file
+
+    session, phrases, has_duet = _karaoke_project_lines(session_id)
+    if has_duet and duet in ("first", "second"):
+        phrases = [row for row in phrases if row["lane"] == (0 if duet == "first" else 1)]
+    return {"text": chapter_file(phrases, session.get("karaoke_annotations") or {}, float("inf"))}
+
+
 @app.post("/api/karaoke-video/{session_id}", status_code=202)
 async def start_karaoke_video(session_id: str, request: Request, background_tasks: BackgroundTasks, preview: bool = False):
     from dataclasses import asdict
     from pathlib import Path
+    from uuid import uuid4
     import asyncio
     from starlette.background import BackgroundTask
+    from services.karaoke_extras import export_choices, video_extras
     from services.karaoke_video import (
-        DEFAULT_VOCAL_PERCENT, HIGHLIGHTS, create_karaoke_video, preset_look, select_layout, select_mix,
+        DEFAULT_VOCAL_PERCENT, HIGHLIGHTS, _percentage, create_karaoke_bundle, create_karaoke_video, preset_look,
+        select_layout, select_mix,
     )
     from services.song_export import ExportTargetError
 
@@ -2064,13 +2180,28 @@ async def start_karaoke_video(session_id: str, request: Request, background_task
     use_background = body.get("use_background") is True
     palette = body.get("palette", "custom" if "look" in body else "automatic")
     try:
-        mix = select_mix(session, mix_mode, body.get("vocal_percent", DEFAULT_VOCAL_PERCENT),
-                         body.get("backing_percent", 100))
+        vocals = _percentage(body.get("vocal_percent", DEFAULT_VOCAL_PERCENT), "Vocal level")
+        backing = _percentage(body.get("backing_percent", 100), "Instrumental level")
+        mix = select_mix(session, mix_mode, vocals, backing)
         look = preset_look(palette, body.get("look", {}), session.get("bgimage_file") if use_background else None)
         layout = select_layout(body.get("layout", {}))
+        extras = video_extras(body.get("extras", {}))
+        variants, attachments = export_choices(body)
+        mixes = {mix_mode: mix}
+        if not preview:
+            for mode in variants:
+                if mode != mix_mode:
+                    mixes[mode] = select_mix(session, mode, vocals, backing)
     except ExportTargetError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
-    source = _karaoke_source(session, use_background, mix_mode)
+    source = _karaoke_source(session, use_background, mix_mode, variants, extras.intro_cover)
+    video_options = {"look": look, "layout": layout, "extras": extras, "annotations": source["annotations"],
+                     "singer_names": source["names"]}
+    if source["cover"]:
+        try:
+            video_options["cover"] = Path(source["cover"][0]).read_bytes()
+        except OSError as error:
+            raise HTTPException(status_code=400, detail="The cover image could not be read.") from error
     background = None
     if use_background:
         if not source["background"]:
@@ -2084,7 +2215,7 @@ async def start_karaoke_video(session_id: str, request: Request, background_task
         clip = Path(folder.name) / "preview.mp4"
         try:
             await asyncio.to_thread(create_karaoke_video, ffmpeg, mix, content, source["title"], source["artist"],
-                                    highlight, background, clip, preview=True, look=look, layout=layout)
+                                    highlight, background, clip, preview=True, preview_at=body.get("preview_at"), **video_options)
         except ExportTargetError as error:
             folder.cleanup()
             raise HTTPException(status_code=400, detail=str(error)) from error
@@ -2095,28 +2226,46 @@ async def start_karaoke_video(session_id: str, request: Request, background_task
                             background=BackgroundTask(folder.cleanup))
 
     choices = {"highlight": highlight, "use_background": use_background, "mix": mix_mode,
-               "vocal_percent": mix.vocal_percent, "backing_percent": mix.backing_percent, "look": asdict(look),
-               "palette": palette, "layout": asdict(layout)}
+               "vocal_percent": vocals, "backing_percent": backing, "look": asdict(look),
+               "palette": palette, "layout": asdict(layout), "extras": asdict(extras),
+               "variants": variants, "attachments": attachments}
     settings = {**choices, "source": source, "renderer": _KARAOKE_RENDERER_VERSION}
-    output = Path(_karaoke_path(session_id))
+    previous_video, previous_bundle = _karaoke_path(session_id), _karaoke_archive(session_id)
+    generation = uuid4().hex
+    output = Path(previous_video).with_name(f"karaoke-{generation}.mp4")
+    archive = output.with_suffix(".zip")
     job = {"status": "rendering", **choices}
     _karaoke_jobs[session_id] = job
     session.pop("karaoke_error", None)
 
     async def render():
+        published = False
         try:
             output.parent.mkdir(parents=True, exist_ok=True)
-            await asyncio.to_thread(create_karaoke_video, ffmpeg, mix, content, source["title"], source["artist"],
-                                    highlight, background, output, look=look, layout=layout)
+            if len(mixes) > 1 or attachments:
+                await asyncio.to_thread(create_karaoke_bundle, ffmpeg, mixes, content, source["title"], source["artist"],
+                                        highlight, background, output, archive, source["song"], attachments, **video_options)
+                session["karaoke_bundle"] = f"{source['song']} - Karaoke.zip"
+            else:
+                await asyncio.to_thread(create_karaoke_video, ffmpeg, mix, content, source["title"], source["artist"],
+                                        highlight, background, output, **video_options)
+                session.pop("karaoke_bundle", None)
             session["karaoke_filename"] = f"{source['song']} - Karaoke.mp4"
+            session["karaoke_generation"] = generation
             session["karaoke_settings"] = settings
             save_session(session_id)
+            published = True
+            _safe_unlink(previous_video)
+            _safe_unlink(previous_bundle)
         except ExportTargetError as error:
             session["karaoke_error"] = str(error)
         except Exception:
             log.exception("Karaoke video rendering failed for %s", session_id)
             session["karaoke_error"] = "Couldn't prepare the karaoke video. Check the backend log."
         finally:
+            if not published:
+                _safe_unlink(output)
+                _safe_unlink(archive)
             _karaoke_jobs.pop(session_id, None)
 
     background_tasks.add_task(render)
@@ -2126,12 +2275,14 @@ async def start_karaoke_video(session_id: str, request: Request, background_task
 @app.get("/api/karaoke-video/{session_id}")
 async def karaoke_video_status(session_id: str):
     from dataclasses import asdict
+    from services.karaoke_extras import DEFAULT_EXTRAS
     from services.karaoke_video import DEFAULT_LAYOUT, DEFAULT_LOOK, available_mixes, color_presets, recommended_palette
 
     session = sessions.get(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
     capabilities = {"audio_mixes": available_mixes(session), "default_look": asdict(DEFAULT_LOOK),
+                    "default_extras": asdict(DEFAULT_EXTRAS),
                     "default_layout": asdict(DEFAULT_LAYOUT),
                     "color_presets": color_presets(), "recommended_palette": recommended_palette(session.get("bgimage_file"))}
     if session_id in _karaoke_jobs:
@@ -2142,6 +2293,7 @@ async def karaoke_video_status(session_id: str):
     return {
         "status": status,
         "filename": session.get("karaoke_filename") if exists else None,
+        "bundle": session.get("karaoke_bundle") if os.path.isfile(_karaoke_archive(session_id)) else None,
         "highlight": settings.get("highlight"),
         "use_background": settings.get("use_background"),
         "mix": settings.get("mix"),
@@ -2150,6 +2302,9 @@ async def karaoke_video_status(session_id: str):
         "look": settings.get("look"),
         "layout": settings.get("layout"),
         "palette": settings.get("palette"),
+        "extras": settings.get("extras"),
+        "variants": settings.get("variants", []),
+        "attachments": settings.get("attachments", []),
         **capabilities,
         "error": session.get("karaoke_error"),
     }
@@ -2167,6 +2322,21 @@ async def karaoke_video_file(session_id: str, request: Request, download: bool =
                         headers={"Accept-Ranges": "bytes", "Cache-Control": "no-store"})
 
 
+@app.get("/api/karaoke-video/{session_id}/bundle")
+async def karaoke_video_bundle(session_id: str):
+    path, name = _karaoke_bundle_ready(session_id)
+    return FileResponse(path, media_type="application/zip", filename=name)
+
+
+def _karaoke_bundle_ready(session_id: str):
+    _karaoke_ready(session_id)
+    name = sessions[session_id].get("karaoke_bundle")
+    path = _karaoke_archive(session_id)
+    if not name or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Render a video package first.")
+    return path, name
+
+
 @app.post("/api/karaoke-video/{session_id}/save")
 async def save_karaoke_video(session_id: str, request: Request):
     import asyncio
@@ -2174,10 +2344,12 @@ async def save_karaoke_video(session_id: str, request: Request):
 
     _require_this_app(request)
     body = await request.json()
-    source, _ = _karaoke_ready(session_id)
+    bundle = body.get("bundle") is True
+    source, _ = _karaoke_bundle_ready(session_id) if bundle else _karaoke_ready(session_id)
     target = str(body.get("path") or "")
-    if not target.lower().endswith(".mp4"):
-        raise HTTPException(status_code=400, detail="Choose a filename ending in .mp4.")
+    extension = ".zip" if bundle else ".mp4"
+    if not target.lower().endswith(extension):
+        raise HTTPException(status_code=400, detail=f"Choose a filename ending in {extension}.")
     try:
         path = await asyncio.to_thread(export_file, target, source)
     except ExportTargetError as error:

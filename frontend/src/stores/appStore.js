@@ -99,6 +99,7 @@ export const editorState = writable({
 });
 export const saveEditorBeforeExport = writable(null);
 export const exportMode = writable('ultrastar');
+export const karaokePreviewPosition = writable(null);
 
 // Recording lock (set by Step4Editor during segment recording)
 export const recordingActive = writable(false);

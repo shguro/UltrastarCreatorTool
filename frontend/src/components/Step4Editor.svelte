@@ -5,8 +5,9 @@
   import SelectionPanel from './SelectionPanel.svelte';
   import EditorHelpModal from './EditorHelpModal.svelte';
   import FixSpacesModal from './FixSpacesModal.svelte';
+  import KaraokeVideoLineDialog from './KaraokeVideoLineDialog.svelte';
   import { sessionId, generationResult, editorState, errorMessage, lyricsData, currentStep, uploadData, recordingActive, storageManagerOpen, editorHelpOpen, editorFindOpen, editorLayoutOpen, hiddenEditorTools } from '../stores/appStore.js';
-  import { saveEditorBeforeExport, waveformPeaksCache } from '../stores/appStore.js';
+  import { exportMode, karaokePreviewPosition, saveEditorBeforeExport, waveformPeaksCache } from '../stores/appStore.js';
   import { getEditorData, getAudioUrl, saveEditorState, generateCleanedAudio, suggestVibrato, getLiveWordsWindow, updateMetadata } from '../services/api.js';
   import { SUPPORTED_LANGUAGES, languageHeader, parseLanguageHeader } from '../lib/languages';
   import { parseUltrastar, notesToUltrastar, singerNames, duetHeaderLines, DUET_HEADERS, cleanSyllable } from '../lib/ultrastar.js';
@@ -1052,6 +1053,20 @@
   let playStartBeat = 0; // beat position when play was last started
   let animFrame;
   let currentTimeSec = 0;  // Reactive time display
+  let videoLinePosition = null;
+
+  function showKaraokePreview(seconds) {
+    karaokePreviewPosition.set({ session: $sessionId, seconds });
+    exportMode.set('karaoke');
+    currentStep.set(5);
+  }
+
+  async function openKaraokeTool(editLines) {
+    const position = currentTimeSec;
+    if (!(await $saveEditorBeforeExport?.()) || $currentStep !== 4) return;
+    if (editLines) videoLinePosition = position;
+    else showKaraokePreview(Math.max(0, position - 1.6));
+  }
 
   // Scroll mode: notes scroll, cursor stays fixed
   let scrollMode = false;
@@ -1383,7 +1398,7 @@
   }
 
   function handleTapperKeydown(e) {
-    if (!tapperOpen) return;
+    if (!tapperOpen || videoLinePosition !== null) return;
     if (e.key === 'Enter') { e.preventDefault(); recordTap(); }
     if (e.key === 'Escape') { closeTapper(); }
   }
@@ -2069,6 +2084,7 @@
 
   // Keyboard shortcut: Ctrl/Cmd+S to force save
   function handleKeydownSave(e) {
+    if (videoLinePosition !== null) return;
     if (showTextEditor) return; // skip when text editor is open
     if (showNotesModal) return; // skip when notes modal is open
     if ((e.metaKey || e.ctrlKey) && e.key === 's') {
@@ -6806,6 +6822,7 @@
   let lastSpaceDown = -Infinity;   // timeStamp of the last Space press (handleKeydown)
 
   function handleKeydown(e) {
+    if (videoLinePosition !== null) return;
     // Skip all shortcuts when text editor modal is open
     if (showTextEditor) return;
     if (showNotesModal) return;
@@ -10378,6 +10395,10 @@
       <div id="time-display-wrapper">
         <span class="time-display">{formatTime(currentTimeSec)}</span>
       </div>
+      <button class="tool-btn sm" disabled={$recordingActive} on:click={() => openKaraokeTool(false)}
+              title="Open the karaoke video preview at the playhead">Video preview</button>
+      <button class="tool-btn sm" disabled={$recordingActive} on:click={() => openKaraokeTool(true)}
+              title="Edit karaoke video breaks and sections at the playhead">Video lyric edits</button>
       <div class="speed-controls" class:tool-hidden={!showSpeed}>
         <span class="speed-label">Speed</span>
         {#each [0.25, 0.5, 0.75, 1.0] as rate}
@@ -11143,6 +11164,10 @@
   {/if}
 
   <FixSpacesModal bind:open={fixSpacesModalOpen} on:fix={autoFixWordSpaces} />
+  {#if videoLinePosition !== null}
+    <KaraokeVideoLineDialog session={$sessionId} seconds={videoLinePosition}
+      onClose={() => videoLinePosition = null} onPreview={showKaraokePreview} />
+  {/if}
 
   <!-- Text Editor Modal -->
   {#if selectAllOpen}

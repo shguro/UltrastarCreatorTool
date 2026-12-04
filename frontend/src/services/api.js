@@ -42,7 +42,7 @@ async function request(method, path, body = null, isFormData = false, silent = f
 
   if (responseType === 'blob') return response.blob();
   const data = await response.json();
-  console.log(`[API] ✅ ${method} ${url} →`, data);
+  if (!silent) console.log(`[API] ✅ ${method} ${url} →`, data);
   return data;
 }
 
@@ -318,7 +318,7 @@ export async function generateUltrastar(sessionId, signal = null) {
 }
 
 export function startKaraokeVideo(sessionId, options) {
-  return request('POST', `/karaoke-video/${sessionId}`, options);
+  return request('POST', `/karaoke-video/${sessionId}`, options, false, true);
 }
 
 export function previewKaraokeVideo(sessionId, options, signal) {
@@ -333,8 +333,32 @@ export function getKaraokeVideoUrl(sessionId, download = false) {
   return `${BASE}/karaoke-video/${sessionId}/file${download ? '?download=true' : ''}`;
 }
 
-export function saveKaraokeVideo(sessionId, path) {
-  return request('POST', `/karaoke-video/${sessionId}/save`, { path });
+export function saveKaraokeVideo(sessionId, path, bundle = false) {
+  return request('POST', `/karaoke-video/${sessionId}/save`, { path, bundle });
+}
+
+export function getKaraokeBundleUrl(sessionId) {
+  return `${BASE}/karaoke-video/${sessionId}/bundle`;
+}
+
+export function getKaraokeVideoLines(sessionId) {
+  return request('GET', `/karaoke-video/${sessionId}/lines`, null, false, true);
+}
+
+export function saveKaraokeVideoLines(sessionId, annotations) {
+  return request('POST', `/karaoke-video/${sessionId}/lines`, annotations);
+}
+
+export function getKaraokeVideoChapters(sessionId, duet) {
+  return request('GET', `/karaoke-video/${sessionId}/chapters?duet=${encodeURIComponent(duet)}`, null, false, true);
+}
+
+export function getKaraokePresets() {
+  return request('GET', '/karaoke-presets', null, false, true);
+}
+
+export function changeKaraokePreset(values) {
+  return request('POST', '/karaoke-presets', values, false, true);
 }
 
 export async function generateLyricsOnly(sessionId, signal = null) {

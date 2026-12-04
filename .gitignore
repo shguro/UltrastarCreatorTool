@@ -49,6 +49,7 @@ frontendTest/*.mp3
 
 # Session data
 backend/sessions/
+backend/karaoke-presets.json
 
 # Test artifacts
 .pytest_cache/
