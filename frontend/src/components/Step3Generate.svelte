@@ -104,7 +104,7 @@
         {#if $isProcessing}
           <span class="spinner"></span>
         {/if}
-        <h2>{$isProcessing ? '⚙️ Generating Ultrastar Files…' : '✅ Generation Complete'}</h2>
+        <h2>{$isProcessing ? 'Generating editable chart…' : 'Generation complete'}</h2>
       </div>
       {#if !$isProcessing}
         <button class="close-btn" on:click={cancel} title="Close">✕</button>

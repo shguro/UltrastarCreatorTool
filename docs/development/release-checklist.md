@@ -1,6 +1,6 @@
 # Test Checklist v2.0.4
 
-> **Status:** Current · **Last updated:** 2026-05-16
+> **Status:** Current · **Last updated:** 2026-12-04
 
 Legend: ⏳ not tested · ✅ pass · ❌ fail
 
@@ -43,6 +43,7 @@ Legend: ⏳ not tested · ✅ pass · ❌ fail
 - [ ] ⏳ Upload full mix via file picker
 - [ ] ⏳ Vocal separation (Demucs)
 - [ ] ⏳ Lyrics transcription (WhisperX)
+- [ ] ⏳ Change timing and text in the editor, then open Export and select Karaoke video. Render with a background image and test all three lyric effects. Seek in the preview and confirm the saved MP4 plays in sync with the edited chart.
 - [ ] ⏳ Generate Ultrastar files
 - [ ] ⏳ Piano roll editor opens with notes
 - [ ] ⏳ Audio plays in sync with notes

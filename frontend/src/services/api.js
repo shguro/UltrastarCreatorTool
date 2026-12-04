@@ -316,6 +316,22 @@ export async function generateUltrastar(sessionId, signal = null) {
   return request('POST', `/generate/${sessionId}`, null, false, false, signal);
 }
 
+export function startKaraokeVideo(sessionId, options) {
+  return request('POST', `/karaoke-video/${sessionId}`, options);
+}
+
+export function getKaraokeVideoStatus(sessionId) {
+  return request('GET', `/karaoke-video/${sessionId}`, null, false, true);
+}
+
+export function getKaraokeVideoUrl(sessionId, download = false) {
+  return `${BASE}/karaoke-video/${sessionId}/file${download ? '?download=true' : ''}`;
+}
+
+export function saveKaraokeVideo(sessionId, path) {
+  return request('POST', `/karaoke-video/${sessionId}/save`, { path });
+}
+
 export async function generateLyricsOnly(sessionId, signal = null) {
   return request('POST', `/generate-lyrics-only/${sessionId}`, null, false, false, signal);
 }

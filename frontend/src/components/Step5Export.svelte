@@ -1,11 +1,12 @@
 <script>
-  import { sessionId, generationResult, errorMessage, isProcessing, lyricsData, uploadData, currentStep } from '../stores/appStore.js';
+  import { sessionId, generationResult, errorMessage, isProcessing, lyricsData, uploadData, currentStep, exportMode } from '../stores/appStore.js';
   import { getDownloadUrl, getAudioUrl, getExportAudioUrl, updateMetadata, getDownloadZipUrl,
            uploadCover, getCoverUrl, deleteCover, uploadBgImage, getBgImageUrl, deleteBgImage, saveAssetsMeta, getAssetsMeta,
            getEditorData, streamYouTubeVideo, deleteYouTubeVideo, getDownloadVideoUrl, exportToFolder, exportToFile, inTauriApp } from '../services/api.js';
   import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
   import { showConfirm } from '../stores/dialogStore.js';
   import TransferModal from './TransferModal.svelte';
+  import KaraokeVideoExport from './KaraokeVideoExport.svelte';
   import { parseUltrastar } from '../lib/ultrastar.js';
   import { chartProblems, describeProblems } from '../lib/chartChecks.js';
   import { resetSession } from '../stores/appStore.js';
@@ -725,6 +726,12 @@
   <h2>Step 4: Export & Download</h2>
 
   {#if $generationResult}
+    <div class="export-modes" role="group" aria-label="Export format">
+      <button class="btn {$exportMode === 'ultrastar' ? 'btn-primary' : 'btn-secondary'}"
+        aria-pressed={$exportMode === 'ultrastar'} on:click={() => exportMode.set('ultrastar')}>UltraStar</button>
+      <button class="btn {$exportMode === 'karaoke' ? 'btn-primary' : 'btn-secondary'}"
+        aria-pressed={$exportMode === 'karaoke'} on:click={() => exportMode.set('karaoke')}>Karaoke video</button>
+    </div>
     {#if missingInfo}
       {@const previewArtist = ($lyricsData?.artist || '').trim() || 'Unknown'}
       {@const previewTitle = ($lyricsData?.title || '').trim() || 'Unknown'}
@@ -802,6 +809,7 @@
       <h3>Song Assets</h3>
 
       <div class="assets-grid">
+        {#if $exportMode === 'ultrastar'}
         <!-- Cover image -->
         <div class="asset-row" style="padding-top: 10px;">
           <span class="asset-label">Cover</span>
@@ -827,6 +835,7 @@
           {/if}
           <input id="cover-file-input" type="file" accept="image/*" style="display:none" on:change={onCoverFileChange} />
         </div>
+        {/if}
 
         <!-- Background image -->
         <div class="asset-row" style="padding-top: 10px;">
@@ -854,6 +863,7 @@
           <input id="bg-file-input" type="file" accept="image/*" style="display:none" on:change={onBgFileChange} />
         </div>
 
+        {#if $exportMode === 'ultrastar'}
         <!-- Video -->
         <div class="asset-row asset-row-video">
           <span class="asset-label">Video</span>
@@ -999,10 +1009,19 @@
             Include
           </label>
         </div>
-
+        {/if}
       </div>
     </div>
 
+    {#if $exportMode === 'karaoke'}
+      <section class="assets-card karaoke-export" aria-labelledby="karaoke-export-heading">
+        <div class="karaoke-heading">
+          <h3 id="karaoke-export-heading">Karaoke video</h3>
+          <span>1080p MP4</span>
+        </div>
+        <KaraokeVideoExport session={$sessionId} backgroundUrl={bgPreviewUrl} backgroundUploading={bgUploading} />
+      </section>
+    {:else}
     <div class="download-section">
       <div class="download-header">
         <h3>Download Files</h3>
@@ -1080,6 +1099,7 @@
         {/if}
       </div>
     </div>
+    {/if}
 
     <div class="actions">
       <button class="btn btn-secondary" on:click={startOver}>
@@ -1217,6 +1237,7 @@
 {/if}
 
 <style>
+  .export-modes { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-bottom: 1rem; }
   .step-content {
     
   }
@@ -1346,7 +1367,7 @@
     text-align: center;
   }
 
-  .btn {
+  .btn, .karaoke-export :global(.btn) {
     padding: 0.6rem 1.5rem;
     border: none;
     border-radius: 8px;
@@ -1355,18 +1376,21 @@
     transition: all 0.15s;
   }
 
-  .btn-secondary {
+  .btn-secondary, .karaoke-export :global(.btn-secondary) {
     background: #333;
     color: #ccc;
     border: 1px solid #555;
   }
-  .btn-secondary:hover { background: #444; }
+  .btn-secondary:hover, .karaoke-export :global(.btn-secondary:hover:not(:disabled)) { background: #444; }
 
-  .btn-primary {
+  .btn-primary, .karaoke-export :global(.btn-primary) {
     background: #238636;
     color: #fff;
   }
-  .btn-primary:hover { background: #2ea043; }
+  .btn-primary:hover, .karaoke-export :global(.btn-primary:hover:not(:disabled)) { background: #2ea043; }
+
+  .karaoke-export :global(.btn:disabled) { opacity: 0.55; cursor: not-allowed; }
+  .karaoke-export :global(.btn:focus-visible) { outline: 2px solid #4fc3f7; outline-offset: 3px; }
 
   .no-result {
     color: #666;
@@ -1476,6 +1500,17 @@
   .assets-card h3 {
     margin-bottom: 0.85rem;
   }
+
+  .karaoke-heading {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.85rem;
+  }
+
+  .karaoke-heading h3 { margin: 0; }
+  .karaoke-heading span { color: #aaa; font-size: 0.78rem; }
 
   .assets-grid {
     display: flex;

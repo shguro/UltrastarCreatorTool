@@ -177,7 +177,7 @@ def compare_timing_ms(syllable_timings: list, reference_content: str) -> dict:
 # ────────────────────────────────────────────────────────────
 # Parse Ultrastar .txt
 # ────────────────────────────────────────────────────────────
-def parse_ultrastar_file(content: str) -> dict:
+def parse_ultrastar_file(content: str, *, lyric_layout: bool = False) -> dict:
     """Parse an Ultrastar .txt file into structured data.
 
     Returns:
@@ -188,14 +188,16 @@ def parse_ultrastar_file(content: str) -> dict:
     notes = []
     breaks = []
     singer = None   # the current track's singer in a duet (1, 2, "both"); None in a solo chart
+    phrase = 0
 
-    for line in content.strip().split("\n"):
-        line = line.strip()
-        if not line:
+    for raw in content.split("\n"):
+        line = raw.rstrip("\r").lstrip() if lyric_layout else raw.strip()
+        if not line.strip():
             continue
         marker = track_marker(line)
         if marker is not None:
             singer = marker
+            phrase += 1
             continue
 
         # Header line
@@ -215,7 +217,13 @@ def parse_ultrastar_file(content: str) -> dict:
             is_rap = prefix in ('R', 'G', 'F:', 'R:')
             is_golden = prefix in ('*', 'G')
             is_freestyle = prefix == 'F'
-            parts = line[len(prefix):].strip().split(None, 3)
+            body = line[len(prefix):].lstrip()
+            if lyric_layout:
+                # The first space after pitch is the separator. Extra spaces belong to the lyric.
+                match = re.fullmatch(r"(-?\d+)\s+(\d+)\s+(-?\d+)(?:[ \t](.*))?", body)
+                parts = match.groups(default="") if match else ()
+            else:
+                parts = body.rstrip().split(None, 3)
 
             try:
                 if len(parts) >= 4:
@@ -227,6 +235,7 @@ def parse_ultrastar_file(content: str) -> dict:
                         "is_rap": is_rap,
                         "is_golden": is_golden,
                         "is_freestyle": is_freestyle,
+                        **({"phrase": phrase} if lyric_layout else {}),
                         **({"singer": singer} if singer is not None else {}),
                     })
                 elif len(parts) == 3:
@@ -252,6 +261,7 @@ def parse_ultrastar_file(content: str) -> dict:
                     "beat2": int(parts[1]) if len(parts) > 1 else None,
                     **({"singer": singer} if singer is not None else {}),
                 })
+                phrase += 1
             except (ValueError, IndexError):
                 pass  # Not a valid break line (e.g. "---" separators)
 

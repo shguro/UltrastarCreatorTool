@@ -1,6 +1,7 @@
 <script>
   import { onMount, onDestroy } from 'svelte';
   import { currentStep, steps, canGoToStep, uploadData, recordingActive, storageManagerOpen, editorHelpOpen, editorFindOpen } from '../stores/appStore.js';
+  import { saveEditorBeforeExport } from '../stores/appStore.js';
   import StorageManager from './StorageManager.svelte';
   import EditorLayoutMenu from './EditorLayoutMenu.svelte';
 
@@ -39,9 +40,12 @@
 
   $: storageManagerOpen.set(showStorage);
 
-  function goToStep(num) {
+  async function goToStep(num) {
     if ($recordingActive) return;
     if (!$canGoToStep(num)) return;
+    if (num === 5 && $currentStep === 4 && $saveEditorBeforeExport) {
+      if (!(await $saveEditorBeforeExport()) || $currentStep !== 4) return;
+    }
 
     // Warn before entering Step 4 if no audio files are present
     if (num === 4 && !$uploadData.hasVocals && !$uploadData.hasOriginal) {

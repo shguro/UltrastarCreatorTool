@@ -1,6 +1,6 @@
 # Features
 
-> **Status:** Current · **Last updated:** 2026-11-06
+> **Status:** Current · **Last updated:** 2026-12-04
 
 What the app can do, in full. The short version is in the [README](../../README.md).
 
@@ -66,6 +66,7 @@ What the app can do, in full. The short version is in the [README](../../README.
 - **YouTube link** — instead of uploading a file: audio, artist, title and language come from the video
 
 ## Export
+- **Karaoke MP4** — make a 1080p sing-along video from the edited chart and instrumental. Choose a background and a syllable fill, word highlight or bouncing dot. See [Karaoke video](karaoke-video.md).
 - **Song Assets** — attach a cover image (480×480), background image (1920×1080), and video filename to the song; both images go through an interactive **crop tool** (pan + zoom) before upload
 - **Asset headers** — `#COVER`, `#BACKGROUND`, `#VIDEO`, `#VIDEOGAP` are written into the Ultrastar `.txt` automatically whenever an asset is saved
 - **Export to folder** — choose a location; the app writes `Artist - Title/` with the `.txt`, audio, images and the extras you ticked, ready for a game

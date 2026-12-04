@@ -63,7 +63,7 @@ import subprocess
 import tempfile
 from typing import Optional
 
-from fastapi import FastAPI, File, Form, UploadFile, HTTPException, Request
+from fastapi import BackgroundTasks, FastAPI, File, Form, UploadFile, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -869,6 +869,8 @@ async def delete_session_endpoint(session_id: str):
     session = sessions.get(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
+    if session_id in _karaoke_jobs:
+        raise HTTPException(status_code=409, detail="Wait until the karaoke video finishes rendering.")
 
     # Remove session file
     session_file = os.path.join(SESSIONS_DIR, f"{session_id}.json")
@@ -883,6 +885,7 @@ async def delete_session_endpoint(session_id: str):
     # Remove backup snapshots
     from services.backup_service import delete_all_backups as _delete_all_backups
     _delete_all_backups(SESSIONS_DIR, session_id)
+    _safe_unlink(_karaoke_path(session_id))
 
     # Remove pitch line cache files
     _delete_pitch_lines(session_id)
@@ -1974,6 +1977,166 @@ def _require_this_app(request: Request) -> None:
         raise HTTPException(status_code=415, detail="JSON expected")
 
 
+_karaoke_jobs: dict[str, dict] = {}
+
+
+def _karaoke_path(session_id: str) -> str:
+    return os.path.join(SESSIONS_DIR, session_id, "karaoke.mp4")
+
+
+def _karaoke_source(session: dict, use_background: bool) -> dict:
+    import hashlib
+
+    content = (session.get("result") or {}).get("ultrastar_content") or ""
+    timing_chart = "\n".join(line for line in content.splitlines()
+                             if not line.startswith("#") or line.upper().startswith(("#BPM:", "#GAP:")))
+
+    def file_stamp(path):
+        try:
+            return [path, os.stat(path).st_mtime_ns] if path else None
+        except OSError:
+            return None
+
+    return {
+        "chart": hashlib.sha256(timing_chart.encode("utf-8")).hexdigest(),
+        "song": _song_base(session),
+        "title": session.get("title") or "",
+        "artist": session.get("artist") or "",
+        "audio": file_stamp(session.get("instrumental_audio")),
+        "background": file_stamp(session.get("bgimage_file")) if use_background else None,
+    }
+
+
+def _karaoke_is_current(session: dict) -> bool:
+    settings = session.get("karaoke_settings") or {}
+    return settings.get("source") == _karaoke_source(session, settings.get("use_background", False))
+
+
+def _karaoke_ready(session_id: str) -> tuple[str, str]:
+    session = sessions.get(session_id)
+    path = _karaoke_path(session_id)
+    if not session or not session.get("karaoke_filename") or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Render a karaoke video first.")
+    if session_id in _karaoke_jobs:
+        raise HTTPException(status_code=409, detail="The karaoke video is still rendering.")
+    if not _karaoke_is_current(session):
+        raise HTTPException(status_code=409, detail="Render the video again to include the latest edits or assets.")
+    return path, session["karaoke_filename"]
+
+
+@app.post("/api/karaoke-video/{session_id}", status_code=202)
+async def start_karaoke_video(session_id: str, request: Request, background_tasks: BackgroundTasks):
+    from pathlib import Path
+    import asyncio
+    from services.karaoke_video import HIGHLIGHTS, create_karaoke_video
+    from services.song_export import ExportTargetError
+
+    _require_this_app(request)
+    body = await request.json()
+    session = sessions.get(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if session_id in _karaoke_jobs:
+        raise HTTPException(status_code=409, detail="The karaoke video is already rendering.")
+    ffmpeg = _ffmpeg_path()
+    if not ffmpeg:
+        raise HTTPException(status_code=400, detail="FFmpeg is required to render a karaoke video.")
+
+    content = (session.get("result") or {}).get("ultrastar_content")
+    if not content:
+        raise HTTPException(status_code=400, detail="Generate a chart and save the lyrics in the editor first.")
+    instrumental = session.get("instrumental_audio")
+    if not instrumental or not os.path.isfile(instrumental):
+        raise HTTPException(status_code=400, detail="Extract vocals in Upload first to create the instrumental track.")
+    highlight = body.get("highlight", "syllables")
+    if highlight not in HIGHLIGHTS:
+        raise HTTPException(status_code=400, detail="Choose a supported lyric highlight style.")
+    use_background = body.get("use_background") is True
+    source = _karaoke_source(session, use_background)
+    background = None
+    if use_background:
+        if not source["background"]:
+            raise HTTPException(status_code=400, detail="Add a background image in Song Assets first.")
+        try:
+            background = Path(source["background"][0]).read_bytes()
+        except OSError as error:
+            raise HTTPException(status_code=400, detail="The background image could not be read.") from error
+    settings = {"highlight": highlight, "use_background": use_background, "source": source}
+    output = Path(_karaoke_path(session_id))
+    job = {"status": "rendering", "highlight": highlight, "use_background": use_background}
+    _karaoke_jobs[session_id] = job
+    session.pop("karaoke_error", None)
+
+    async def render():
+        try:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(create_karaoke_video, ffmpeg, instrumental, content, source["title"], source["artist"],
+                                    highlight, background, output)
+            session["karaoke_filename"] = f"{source['song']} - Karaoke.mp4"
+            session["karaoke_settings"] = settings
+            save_session(session_id)
+        except ExportTargetError as error:
+            session["karaoke_error"] = str(error)
+        except Exception:
+            log.exception("Karaoke video rendering failed for %s", session_id)
+            session["karaoke_error"] = "Couldn't prepare the karaoke video. Check the backend log."
+        finally:
+            _karaoke_jobs.pop(session_id, None)
+
+    background_tasks.add_task(render)
+    return job
+
+
+@app.get("/api/karaoke-video/{session_id}")
+async def karaoke_video_status(session_id: str):
+    session = sessions.get(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if session_id in _karaoke_jobs:
+        return _karaoke_jobs[session_id]
+    exists = bool(session.get("karaoke_filename") and os.path.isfile(_karaoke_path(session_id)))
+    status = ("ready" if _karaoke_is_current(session) else "outdated") if exists else "idle"
+    settings = session.get("karaoke_settings") or {}
+    return {
+        "status": status,
+        "filename": session.get("karaoke_filename") if exists else None,
+        "highlight": settings.get("highlight"),
+        "use_background": settings.get("use_background"),
+        "has_instrumental": bool(_karaoke_source(session, False)["audio"]),
+        "error": session.get("karaoke_error"),
+    }
+
+
+@app.get("/api/karaoke-video/{session_id}/file")
+async def karaoke_video_file(session_id: str, request: Request, download: bool = False):
+    path, filename = _karaoke_ready(session_id)
+    if download:
+        return FileResponse(path, media_type="video/mp4", filename=filename)
+    ranged = _media_range_response(path, request, "video/mp4")
+    if ranged is not None:
+        return ranged
+    return FileResponse(path, media_type="video/mp4",
+                        headers={"Accept-Ranges": "bytes", "Cache-Control": "no-store"})
+
+
+@app.post("/api/karaoke-video/{session_id}/save")
+async def save_karaoke_video(session_id: str, request: Request):
+    import asyncio
+    from services.song_export import ExportTargetError, export_file
+
+    _require_this_app(request)
+    body = await request.json()
+    source, _ = _karaoke_ready(session_id)
+    target = str(body.get("path") or "")
+    if not target.lower().endswith(".mp4"):
+        raise HTTPException(status_code=400, detail="Choose a filename ending in .mp4.")
+    try:
+        path = await asyncio.to_thread(export_file, target, source)
+    except ExportTargetError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {"path": path}
+
+
 @app.post("/api/export-folder/{session_id}")
 async def export_to_folder(session_id: str, request: Request):
     """Write the song as a folder "Artist - Title" inside `folder`, by default Downloads (a browser has no folder dialog).
@@ -2710,7 +2873,6 @@ async def preview_audio(session_id: str, audio_type: str, request: Request):
         else:
             raise HTTPException(status_code=404, detail="Audio file not found")
     
-    file_size = os.path.getsize(path)
     ext = os.path.splitext(path)[1].lower()
     content_type = {
         '.mp3': 'audio/mpeg', '.wav': 'audio/wav',
@@ -2718,8 +2880,22 @@ async def preview_audio(session_id: str, audio_type: str, request: Request):
         '.m4a': 'audio/mp4', '.aac': 'audio/aac',
     }.get(ext, 'application/octet-stream')
     
-    # Every request gets the same file's bytes: players mix requests with and without a range (GStreamer, the Linux
-    # web view's audio, starts without one), so a whole-file answer may not be another file (e.g. a converted MP3)
+    ranged = _media_range_response(path, request, content_type)
+    if ranged is not None:
+        return ranged
+
+    # The whole file, with a name from artist/title for "Save as"
+    artist = session.get("artist", "").strip()
+    title_name = session.get("title", "").strip()
+    base = f"{artist} - {title_name}" if artist and title_name else title_name or artist or "Untitled Song"
+    suffix = " [VOC]" if audio_type == "vocals" else ""
+    return FileResponse(path, media_type=content_type, filename=base + suffix + ext,
+                        headers={'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store'})
+
+
+def _media_range_response(path: str, request: Request, content_type: str):
+    """Return a partial media response when the player seeks."""
+    file_size = os.path.getsize(path)
     try:
         byte_range = parse_range(request.headers.get('range'), file_size)
     except RangeNotSatisfiable:
@@ -2750,21 +2926,6 @@ async def preview_audio(session_id: str, audio_type: str, request: Request):
                 'Cache-Control': 'no-store',
             }
         )
-
-    # The whole file, with a name from artist/title for "Save as"
-    artist = session.get("artist", "").strip()
-    title_name = session.get("title", "").strip()
-    if artist and title_name:
-        base = f"{artist} - {title_name}"
-    elif title_name:
-        base = title_name
-    elif artist:
-        base = artist
-    else:
-        base = "Untitled Song"
-    suffix = " [VOC]" if audio_type == "vocals" else ""
-    return FileResponse(path, media_type=content_type, filename=base + suffix + ext,
-                        headers={'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store'})
 
 
 @app.post("/api/segment-preview/{session_id}")

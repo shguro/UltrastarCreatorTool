@@ -224,7 +224,7 @@
 
   <button class="btn btn-primary btn-generate panel-generate" on:click={() => dispatch('generate', { side, source: tab })}
           disabled={disabled || !canGenerate || !text.trim()} title={generateHint}>
-    🚀 Generate UltraStar file
+    Generate chart for editing
   </button>
   {#if generateHint && !disabled}<p class="generate-hint">{generateHint}</p>{/if}
 </div>

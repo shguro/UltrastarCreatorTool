@@ -97,6 +97,8 @@ export const editorState = writable({
   notes: [],
   hasChanges: false,
 });
+export const saveEditorBeforeExport = writable(null);
+export const exportMode = writable('ultrastar');
 
 // Recording lock (set by Step4Editor during segment recording)
 export const recordingActive = writable(false);
@@ -159,6 +161,7 @@ export function resetSession() {
   localStorage.removeItem('currentStep');
   localStorage.removeItem('sessionId');
   generationModalOpen.set(false);
+  exportMode.set('ultrastar');
   storageManagerOpen.set(false);
   currentStep.set(0);
   sessionId.set(null);

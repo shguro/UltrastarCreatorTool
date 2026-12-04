@@ -6,7 +6,7 @@
   import EditorHelpModal from './EditorHelpModal.svelte';
   import FixSpacesModal from './FixSpacesModal.svelte';
   import { sessionId, generationResult, editorState, errorMessage, lyricsData, currentStep, uploadData, recordingActive, storageManagerOpen, editorHelpOpen, editorFindOpen, editorLayoutOpen, hiddenEditorTools } from '../stores/appStore.js';
-  import { waveformPeaksCache } from '../stores/appStore.js';
+  import { saveEditorBeforeExport, waveformPeaksCache } from '../stores/appStore.js';
   import { getEditorData, getAudioUrl, saveEditorState, generateCleanedAudio, suggestVibrato, getLiveWordsWindow, updateMetadata } from '../services/api.js';
   import { SUPPORTED_LANGUAGES, languageHeader, parseLanguageHeader } from '../lib/languages';
   import { parseUltrastar, notesToUltrastar, singerNames, duetHeaderLines, DUET_HEADERS, cleanSyllable } from '../lib/ultrastar.js';
@@ -1934,8 +1934,14 @@
   }
 
   // Save current editor state to backend
-  async function handleSave() {
-    if (!$sessionId || isSaving) return;
+  let savePromise;
+  function handleSave() {
+    if (!$sessionId) return;
+    if (!savePromise) savePromise = saveChart().finally(() => { savePromise = null; });
+    return savePromise;
+  }
+
+  async function saveChart() {
     isSaving = true;
     const cleanTargets = serializeCleanupSegmentsForCleaning();
     // Show spinner immediately if we know regeneration will follow
@@ -9857,10 +9863,15 @@
       mediaDeviceChangeHandler = () => { handleMediaDeviceChange(); };
       navigator.mediaDevices.addEventListener('devicechange', mediaDeviceChangeHandler);
     }
+    saveEditorBeforeExport.set(async () => {
+      if (hasUnsavedChanges || savePromise) await handleSave();
+      return !hasUnsavedChanges;
+    });
     autosaveInterval = setInterval(() => { if (hasUnsavedChanges) handleSave(); }, 10000);
   });
 
   onDestroy(() => {
+    saveEditorBeforeExport.set(null);
     editorFindOpen.set(false);
     console.log(`%c[Step4] onDestroy — hasUnsavedChanges=${hasUnsavedChanges} metronomeAnchor=${metronomeManualDownbeatAnchorBeat} sig=${metronomeSigNumerator}/${metronomeSigDenominator} speed=${metronomeSpeedFactor}`, 'color:#ffd700;font-weight:bold');
     if (hasUnsavedChanges) {

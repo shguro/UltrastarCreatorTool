@@ -27,6 +27,7 @@ Developer documentation for Ultrastar Creator Tool. For what the app does and ho
 **Features**
 - [Overview](features/overview.md): everything the app can do
 - [YouTube import](features/youtube-import.md)
+- [Karaoke video](features/karaoke-video.md)
 - [Backup](features/backup.md)
 - [Cleanup sections](features/cleanup-sections.md)
 - [Segment-local regenerate](features/segment-regenerate.md)
