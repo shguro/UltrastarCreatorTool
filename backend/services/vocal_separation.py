@@ -61,7 +61,9 @@ class _ProgressStream(io.TextIOBase):
 
 def _run_demucs_subprocess(cmd: list, on_progress: Optional[Callable[[int], None]]) -> None:
     """Demucs as a process, its stderr read as it comes (tqdm's bar). Raises RuntimeError when it fails."""
-    process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    # Match the child Python's encoding even when the Windows parent defaults to a legacy code page.
+    process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                               encoding="utf-8", errors="replace", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
     timer = threading.Timer(DEMUCS_TIMEOUT_SEC, process.kill)
     timer.start()
     tail = ""

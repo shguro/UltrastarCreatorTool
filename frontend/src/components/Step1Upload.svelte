@@ -232,7 +232,7 @@
         extractModalOpen = false;
         if (stopExtractStream) { stopExtractStream(); stopExtractStream = null; }
       }
-    });
+    }, engine);
   }
 
   function cancelExtraction() {

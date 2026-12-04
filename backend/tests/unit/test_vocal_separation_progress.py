@@ -43,6 +43,15 @@ def test_the_process_reports_its_bar():
     assert seen and seen[-1] == 100
 
 
+def test_the_process_reports_a_utf8_partial_block_with_an_undefined_cp1252_byte(monkeypatch):
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    seen = []
+    _run_demucs_subprocess(
+        run_python(r"import sys; sys.stderr.write('\r  7%|\u258d | 17.55/234.0')"), seen.append
+    )
+    assert seen == [7]
+
+
 def test_a_failing_process_says_why():
     with pytest.raises(RuntimeError, match="boom"):
-        _run_demucs_subprocess(run_python("import sys; sys.stderr.write('boom'); sys.exit(3)"), None)
+        _run_demucs_subprocess(run_python(r"import sys; sys.stderr.buffer.write(b'\x8d boom'); sys.exit(3)"), None)
