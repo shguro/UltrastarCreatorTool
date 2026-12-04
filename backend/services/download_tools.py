@@ -5,26 +5,29 @@ They are not bundled: YouTube changes often and an older yt-dlp then stops worki
 fetches the latest GitHub release, verifies it against GitHub's SHA-256 digest, and can update
 when a download fails (`ensure(..., update=True)`). Tune Studio does the same.
 
-Layout: <folder>/<tool>/<version>/..., and <folder>/tools.json naming the installed versions.
+Layout: <folder>/<tool>/<version>-<install_id>/..., and <folder>/tools.json naming the installations.
 """
 
 import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import stat
 import sys
-import tempfile
 import urllib.request
 import zipfile
 from dataclasses import dataclass
+from threading import Lock
 from typing import Callable, Dict, Optional
+from uuid import uuid4
 
 from utils.logger import log_step
 
 USER_AGENT = "UltrastarCreatorTool (https://github.com/retotito/UltrastarCreatorTool)"
 TIMEOUT_SEC = 30
+_manifest_lock = Lock()
 
 
 class ToolError(Exception):
@@ -142,33 +145,48 @@ class Tools:
     def _manifest(self) -> Dict[str, dict]:
         try:
             with open(self.manifest_path) as f:
-                return json.load(f)
+                manifest = json.load(f)
         except (OSError, ValueError):
             return {}
+        return manifest if isinstance(manifest, dict) else {}
 
-    def _save_manifest(self, manifest: Dict[str, dict]) -> None:
-        tmp = self.manifest_path + ".tmp"
-        with open(tmp, "w") as f:
+    def _save_manifest(self, manifest: Dict[str, dict], staged_manifest: str) -> None:
+        with open(staged_manifest, "w") as f:
             json.dump(manifest, f, indent=2)
-        os.replace(tmp, self.manifest_path)
+        os.replace(staged_manifest, self.manifest_path)
+
+    def _installed_path(self, tool: str, spec: ToolSpec, entry: dict) -> Optional[str]:
+        if not isinstance(entry, dict):
+            return None
+        version = entry.get("version")
+        install_id = entry.get("install_id", "")
+        if not isinstance(version, str) or not safe_version(version):
+            return None
+        if not isinstance(install_id, str) or (install_id and not re.fullmatch(r"[0-9a-f]{32}", install_id)):
+            return None
+        # Older manifests stored an absolute path, but the version is enough to find that layout.
+        directory = f"{version}-{install_id}" if install_id else version
+        path = os.path.join(self.folder, tool, directory, spec.executable)
+        return path if os.path.isfile(path) else None
 
     def installed(self, tool: str) -> Optional[str]:
         """Path of the installed tool's program, if it is there."""
-        entry = self._manifest().get(tool)
-        if entry and os.path.isfile(entry.get("path", "")):
-            return entry["path"]
-        return None
+        spec = spec_for(tool, *self._platform)
+        if spec is None:
+            return None
+        return self._installed_path(tool, spec, self._manifest().get(tool, {}))
 
     def ensure(self, tool: str, update: bool = False,
                on_progress: Optional[Callable[[int, int], None]] = None) -> str:
         """The tool's program, downloading the latest release if it isn't installed (or, with `update`,
         if a newer one exists). Raises ToolError."""
-        current = self.installed(tool)
-        if current and not update:
-            return current
         spec = spec_for(tool, *self._platform)
         if spec is None:
             raise ToolError(f"{tool} isn't available for this computer ({'/'.join(self._platform)}).")
+        entry = self._manifest().get(tool, {})
+        current = self._installed_path(tool, spec, entry)
+        if current and not update:
+            return current
         try:
             release = self._get_json(f"https://api.github.com/repos/{spec.repo}/releases/latest")
         except OSError as error:
@@ -178,8 +196,7 @@ class Tools:
         version = str(release.get("tag_name", ""))
         if not safe_version(version):
             raise ToolError(f"The latest {tool} release has an unexpected version: {version!r}")
-        entry = self._manifest().get(tool)
-        if current and entry and entry.get("version") == version:
+        if current and entry.get("version") == version:
             return current
         asset = next((a for a in release.get("assets", []) if a.get("name") == spec.asset), None)
         digest = (asset or {}).get("digest") or ""
@@ -187,8 +204,17 @@ class Tools:
             raise ToolError(f"{tool} {version} has no verified download for this computer yet. Try again later.")
 
         log_step("TOOLS", f"Installing {tool} {version} ({spec.asset})")
-        target = os.path.join(self.folder, tool, version)
-        work = tempfile.mkdtemp(prefix=f".{tool}-", dir=self.folder)
+        install_id = uuid4().hex
+        tool_dir = os.path.join(self.folder, tool)
+        target = os.path.join(tool_dir, f"{version}-{install_id}")
+        work = os.path.join(tool_dir, f".install-{install_id}")
+        try:
+            os.makedirs(tool_dir, exist_ok=True)
+            # Use inherited permissions for the files that will become the installed tool.
+            os.mkdir(work)
+        except OSError as error:
+            raise ToolError(f"Couldn't install {tool}: {error}") from error
+
         try:
             downloaded = os.path.join(work, spec.asset)
             self._download(asset["browser_download_url"], downloaded, on_progress)
@@ -204,18 +230,23 @@ class Tools:
             if not os.path.isfile(program):
                 raise ToolError(f"The {tool} download doesn't contain {spec.executable}.")
             os.chmod(program, os.stat(program).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-            shutil.rmtree(target, ignore_errors=True)
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            shutil.move(unpacked, target)
+            with _manifest_lock:
+                manifest = self._manifest()
+                entry = manifest.get(tool, {})
+                previous = self._installed_path(tool, spec, entry)
+                if previous and entry.get("version") == version:
+                    return previous
+                os.rename(unpacked, target)
+                manifest[tool] = {"version": version, "install_id": install_id}
+                try:
+                    self._save_manifest(manifest, os.path.join(work, "tools.json"))
+                except OSError:
+                    shutil.rmtree(target, ignore_errors=True)
+                    raise
+            if previous:
+                shutil.rmtree(os.path.dirname(previous), ignore_errors=True)
+            return os.path.join(target, spec.executable)
         except OSError as error:
             raise ToolError(f"Couldn't install {tool}: {error}") from error
         finally:
             shutil.rmtree(work, ignore_errors=True)
-
-        manifest = self._manifest()
-        old = manifest.get(tool, {}).get("version")
-        manifest[tool] = {"version": version, "path": os.path.join(target, spec.executable)}
-        self._save_manifest(manifest)
-        if old and old != version:
-            shutil.rmtree(os.path.join(self.folder, tool, old), ignore_errors=True)
-        return manifest[tool]["path"]

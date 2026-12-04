@@ -1,6 +1,6 @@
 # YouTube Import (Step 1)
 
-> **Status:** Current · **Last updated:** 2026-10-27
+> **Status:** Current · **Last updated:** 2026-12-04
 
 Paste a YouTube link in Step 1's **Full Mix** card instead of uploading a file and press **⬇ Download**: the app
 downloads **only the audio** as the full mix. Vocal separation and everything after work as with an uploaded file.
@@ -81,6 +81,8 @@ Downloads run in the shared busy window with progress and Cancel.
 - They are not bundled because YouTube changes often and an old yt-dlp stops working. When a download fails for a
   reason that isn't the video itself, the app updates yt-dlp and tries once more.
 - Without network the installed version is kept.
+- The tool cache uses paths relative to `tools/`, so it can move with the repo. A fresh copy can be installed
+  alongside an older version folder that Windows no longer lets the app access.
 
 ## Safety
 

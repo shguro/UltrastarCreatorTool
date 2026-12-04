@@ -2,6 +2,7 @@
 
 import hashlib
 import zipfile
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -33,11 +34,55 @@ def fake_release(tmp_path, monkeypatch):
 class TestDownload:
     def test_installs_the_checked_files(self, fake_release):
         assert not game.is_downloaded(str(fake_release))
-        folder = game.download(str(fake_release))
+        folder = Path(game.download(str(fake_release)))
         assert game.is_downloaded(str(fake_release))
-        assert sorted(p.name for p in (fake_release / f"game-{game.MODEL_VERSION}").iterdir()) == sorted(game.MODEL_FILES)
-        assert folder.endswith(f"game-{game.MODEL_VERSION}")
-        assert [p.name for p in fake_release.iterdir()] == [f"game-{game.MODEL_VERSION}"]   # no leftovers
+        assert sorted(p.name for p in folder.iterdir()) == sorted(game.MODEL_FILES)
+        assert folder == Path(game.model_folder(str(fake_release)))
+        assert list(fake_release.iterdir()) == [folder]
+
+    def test_reuses_a_complete_legacy_installation(self, fake_release, monkeypatch):
+        legacy = fake_release / f"game-{game.MODEL_VERSION}"
+        Path(game.download(str(fake_release))).rename(legacy)
+        monkeypatch.setattr(game, "MODEL_URL", "unused")
+
+        assert game.is_downloaded(str(fake_release))
+        assert game.download(str(fake_release)) == str(legacy)
+        assert list(fake_release.iterdir()) == [legacy]
+
+    def test_installs_when_windows_denies_access_to_the_legacy_folder(self, fake_release, monkeypatch):
+        legacy = fake_release / f"game-{game.MODEL_VERSION}"
+        legacy.mkdir(parents=True)
+        old_file = legacy / "encoder.onnx"
+        old_file.write_bytes(b"old")
+        getsize = game.os.path.getsize
+
+        def guarded_getsize(path):
+            if Path(path).parent == legacy:
+                raise PermissionError(13, "Access denied", path)
+            return getsize(path)
+
+        monkeypatch.setattr(game.os.path, "getsize", guarded_getsize)
+        assert not game.is_downloaded(str(fake_release))
+        assert game.download(str(fake_release)) == game.model_folder(str(fake_release))
+        assert game.is_downloaded(str(fake_release))
+        assert old_file.read_bytes() == b"old"
+
+    def test_an_interrupted_installation_can_be_retried(self, fake_release, monkeypatch):
+        replace = game.os.replace
+
+        def interrupted_replace(source, target):
+            if Path(target).name == "segmenter.onnx":
+                raise PermissionError(13, "Access denied", target)
+            replace(source, target)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(game.os, "replace", interrupted_replace)
+            with pytest.raises(PermissionError):
+                game.download(str(fake_release))
+
+        assert not game.is_downloaded(str(fake_release))
+        assert game.download(str(fake_release)) == game.model_folder(str(fake_release))
+        assert game.is_downloaded(str(fake_release))
 
     def test_a_damaged_download_is_refused(self, fake_release, monkeypatch):
         monkeypatch.setattr(game, "MODEL_SHA256", "0" * 64)
@@ -71,7 +116,7 @@ class TestSyllablePitches:
         assert requests == [(1.7, [0.2, 0.5, 0.5, 0.5], "it")]   # one request per line, syllable starts known
 
     def test_apply_leaves_melisma_parts_and_rap_alone(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(game, "is_downloaded", lambda models_dir: True)
+        monkeypatch.setattr(game, "_installed_model_folder", lambda models_dir: "cached-model")
         monkeypatch.setattr(game, "syllable_pitches", lambda *a: [51.6, 70.0, 60.0, None])
         import librosa
         monkeypatch.setattr(librosa, "load", lambda *a, **k: (np.zeros(10), game.SAMPLE_RATE))
@@ -83,7 +128,7 @@ class TestSyllablePitches:
         timings = [syl(0, 1)]
         assert game.apply(str(tmp_path), "vocals.wav", timings) == 0   # not downloaded
         monkeypatch.setenv("ULTRASTAR_NOTE_ENGINE", "fcpe")
-        monkeypatch.setattr(game, "is_downloaded", lambda models_dir: True)
+        monkeypatch.setattr(game, "_installed_model_folder", lambda models_dir: "cached-model")
         assert game.apply(str(tmp_path), "vocals.wav", timings) == 0 and "pitch" not in timings[0]
 
 

@@ -1,6 +1,6 @@
 # AI models
 
-> **Status:** Current · **Last updated:** 2026-11-06
+> **Status:** Current · **Last updated:** 2026-12-04
 
 The models the app uses, and their licences.
 
@@ -15,5 +15,8 @@ The models the app uses, and their licences.
 | Demucs v4 | Vocal separation | Optional (can upload vocals directly) |
 | [GAME](https://github.com/openvpi/GAME) by openvpi | Finds the sung notes | Downloaded in setup, non-commercial licence |
 | Mel-Band RoFormer vocals model by Kimberley Jensen ([ONNX export by audiojs](https://huggingface.co/audiojs/mel-roformer)) | Better vocal separation | Optional, downloaded on first use |
+
+New GAME downloads use `models/game-<version>-onnx` in the app data directory. Setup still uses a complete,
+readable copy in the older `models/game-<version>` folder when one is available.
 
 > **Torch dependency:** WhisperX, openai-whisper, and Demucs all require PyTorch. If `torch` doesn't support your platform (e.g. older Intel Macs), the app still works — you just skip AI-powered transcription and vocal separation. Upload vocals directly and provide lyrics manually instead.

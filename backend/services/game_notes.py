@@ -11,9 +11,9 @@ The model: github.com/openvpi/GAME, release v1.0.3, CC BY-NC-SA 4.0.
 import hashlib
 import os
 import shutil
-import tempfile
 import zipfile
 from typing import Callable, Dict, List, Optional, Sequence
+from uuid import uuid4
 
 import numpy as np
 
@@ -46,13 +46,26 @@ def enabled() -> bool:
 
 
 def model_folder(models_dir: str) -> str:
-    return os.path.join(models_dir, f"game-{MODEL_VERSION}")
+    return os.path.join(models_dir, f"game-{MODEL_VERSION}-onnx")
+
+
+def _installed_model_folder(models_dir: str) -> Optional[str]:
+    legacy = os.path.join(models_dir, f"game-{MODEL_VERSION}")
+    for folder in (model_folder(models_dir), legacy):
+        try:
+            for name, (size, _) in MODEL_FILES.items():
+                path = os.path.join(folder, name)
+                if not os.path.isfile(path) or os.path.getsize(path) != size:
+                    break
+            else:
+                return folder
+        except (FileNotFoundError, PermissionError):
+            continue
+    return None
 
 
 def is_downloaded(models_dir: str) -> bool:
-    folder = model_folder(models_dir)
-    return all(os.path.isfile(os.path.join(folder, name)) and os.path.getsize(os.path.join(folder, name)) == size
-               for name, (size, _) in MODEL_FILES.items())
+    return _installed_model_folder(models_dir) is not None
 
 
 def _sha256(path: str) -> str:
@@ -66,11 +79,14 @@ def _sha256(path: str) -> str:
 def download(models_dir: str, on_progress: Optional[Callable[[int, int], None]] = None) -> str:
     """Download and unpack the model (checked: the zip's and every file's SHA-256); returns its folder."""
     import urllib.request
+    installed = _installed_model_folder(models_dir)
+    if installed is not None:
+        return installed
     folder = model_folder(models_dir)
-    if is_downloaded(models_dir):
-        return folder
     os.makedirs(models_dir, exist_ok=True)
-    work = tempfile.mkdtemp(prefix="game-", dir=models_dir)
+    # Use the model cache's inherited permissions, including on Windows.
+    work = os.path.join(models_dir, f".game-{uuid4().hex}")
+    os.mkdir(work)
     try:
         archive = os.path.join(work, "game.zip")
         with urllib.request.urlopen(MODEL_URL, timeout=60) as response, open(archive, "wb") as out:
@@ -91,8 +107,15 @@ def download(models_dir: str, on_progress: Optional[Callable[[int, int], None]] 
                     shutil.copyfileobj(src, dst)
                 if os.path.getsize(target) != size or _sha256(target) != sha:
                     raise RuntimeError(f"The note model's {name} isn't the expected one.")
-        shutil.rmtree(folder, ignore_errors=True)
-        os.replace(unpacked, folder)
+        os.makedirs(folder, exist_ok=True)
+        # Publish only checked files. The cache is ready once all five are present.
+        for name in MODEL_FILES:
+            try:
+                os.replace(os.path.join(unpacked, name), os.path.join(folder, name))
+            except PermissionError:
+                if _installed_model_folder(models_dir) == folder:
+                    return folder
+                raise
         return folder
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -102,11 +125,14 @@ def apply(models_dir: str, vocal_path: str, syllable_timings: list, language: st
           on_progress: Optional[Callable[[int, int], None]] = None) -> int:
     """Set GAME's pitch on the syllables that have none yet (melisma parts bring their own); returns how many.
     Does nothing when the model isn't downloaded or GAME is turned off."""
-    if not enabled() or not is_downloaded(models_dir) or not syllable_timings:
+    if not enabled() or not syllable_timings:
+        return 0
+    folder = _installed_model_folder(models_dir)
+    if folder is None:
         return 0
     import librosa
     samples, _ = librosa.load(vocal_path, sr=SAMPLE_RATE, mono=True)
-    pitches = syllable_pitches(model_folder(models_dir), samples, syllable_timings, language, on_progress)
+    pitches = syllable_pitches(folder, samples, syllable_timings, language, on_progress)
     count = 0
     for timing, pitch in zip(syllable_timings, pitches):
         if pitch is not None and not timing.get("pitch") and not timing.get("is_rap"):

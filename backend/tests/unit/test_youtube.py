@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -122,10 +123,61 @@ class TestTools:
         get_json, download, calls = fake_github({"yt-dlp_macos.zip": zip_with("yt-dlp_macos")})
         tools = Tools(str(tmp_path), get_json, download, ("darwin", "arm64"))
         path = tools.ensure("yt-dlp")
-        assert path.endswith(os.path.join("yt-dlp", "2026.10.21", "yt-dlp_macos"))
+        program = Path(path)
+        assert program.parent.parent == tmp_path / "yt-dlp"
+        assert program.parent.name.startswith("2026.10.21-") and program.name == "yt-dlp_macos"
         assert os.access(path, os.X_OK)
         assert os.path.isfile(os.path.join(os.path.dirname(path), "_internal", "lib.txt"))
         assert tools.ensure("yt-dlp") == path and calls["download"] == 1   # installed: no new download
+
+    def test_installed_tools_follow_the_cache_when_it_moves(self, tmp_path):
+        source = tmp_path / "original"
+        moved = tmp_path / "moved"
+        get_json, download, calls = fake_github({"qjs-windows-x86_64.exe": b"binary"})
+        platform_key = ("win32", "x64")
+        installed = Path(Tools(str(source), get_json, download, platform_key).ensure("quickjs"))
+        source.rename(moved)
+
+        tools = Tools(str(moved), get_json, download, platform_key)
+        assert tools.ensure("quickjs") == str(moved / installed.relative_to(source))
+        assert calls == {"json": 1, "download": 1}
+
+    def test_legacy_manifest_uses_the_local_copy_after_a_move(self, tmp_path):
+        get_json, download, calls = fake_github({})
+        tools = Tools(str(tmp_path), get_json, download, ("win32", "x64"))
+        program = tmp_path / "yt-dlp" / "2026.10.21" / "yt-dlp.exe"
+        program.parent.mkdir(parents=True)
+        program.write_bytes(b"old installation")
+        Path(tools.manifest_path).write_text(json.dumps({
+            "yt-dlp": {"version": "2026.10.21", "path": r"E:\old\tools\yt-dlp\2026.10.21\yt-dlp.exe"},
+        }))
+
+        assert tools.ensure("yt-dlp") == str(program)
+        assert calls == {"json": 0, "download": 0}
+
+    def test_reinstalls_the_same_release_beside_an_inaccessible_legacy_folder(self, tmp_path, monkeypatch):
+        get_json, download, calls = fake_github({"yt-dlp_win.zip": zip_with("yt-dlp.exe")})
+        tools = Tools(str(tmp_path), get_json, download, ("win32", "x64"))
+        legacy = tmp_path / "yt-dlp" / "2026.10.21"
+        legacy.mkdir(parents=True)
+        marker = legacy / "old-installation"
+        marker.touch()
+        Path(tools.manifest_path).write_text(json.dumps({
+            "yt-dlp": {"version": legacy.name, "path": str(legacy / "yt-dlp.exe")},
+        }))
+        rename = os.rename
+
+        def guarded_rename(source, target):
+            if Path(target) == legacy or legacy in Path(target).parents:
+                raise PermissionError(f"Access denied: {target}")
+            rename(source, target)
+
+        monkeypatch.setattr(os, "rename", guarded_rename)
+        program = Path(tools.ensure("yt-dlp"))
+        assert program.parent != legacy
+        assert program.is_file() and (program.parent / "_internal" / "lib.txt").is_file()
+        assert marker.is_file()
+        assert tools.ensure("yt-dlp", update=True) == str(program) and calls["download"] == 1
 
     def test_single_file_tools(self, tmp_path):
         get_json, download, _ = fake_github({"qjs-darwin-arm64": b"binary"}, tag="v0.17.0")
