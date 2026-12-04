@@ -2937,7 +2937,11 @@ async def _roformer_extraction(session: dict, session_id: str, send):
     if error:
         session["status"] = "extraction_failed"
         save_session(session_id)
-        yield send("error", f"Separation failed: {error}")
+        if isinstance(error, rs.SeparationMemoryError):
+            log.warning("RoFormer ran out of memory for session %s", session_id, exc_info=error)
+            yield send("error", str(error))
+        else:
+            yield send("error", f"Separation failed: {error}")
         return
     vocal_path, instrumental_path = future.result()
     _store_extracted(session, session_id, vocal_path, instrumental_path)

@@ -15,7 +15,19 @@ def test_stft_and_istft_give_the_chunk_back():
 
 def test_chunks_are_stitched_back_seamlessly(monkeypatch):
     # a model that returns the mix itself: the stitched result must be the input again (crossfades sum to 1)
-    monkeypatch.setattr(rs, "run_chunk", lambda model, left, right: (left, right))
+    model_session = object()
+    loaded_models = []
+
+    def load_model(model_path):
+        loaded_models.append(model_path)
+        return model_session
+
+    def echo_chunk(session, left, right):
+        assert session is model_session
+        return left, right
+
+    monkeypatch.setattr(rs, "_session", load_model)
+    monkeypatch.setattr(rs, "run_chunk", echo_chunk)
     n = int(rs.SAMPLE_RATE * 21.3)
     left = np.sin(np.arange(n) / 50).astype(np.float32)
     right = np.cos(np.arange(n) / 70).astype(np.float32)
@@ -23,12 +35,29 @@ def test_chunks_are_stitched_back_seamlessly(monkeypatch):
     out_left, out_right = rs.separate("model", left, right, on_progress=seen.append)
     assert len(out_left) == n and np.abs(out_left - left).max() < 1e-5 and np.abs(out_right - right).max() < 1e-5
     assert seen[-1] == 100
+    assert loaded_models == ["model"]
 
 
 def test_cancel_stops_between_chunks(monkeypatch):
-    monkeypatch.setattr(rs, "run_chunk", lambda model, left, right: (left, right))
+    monkeypatch.setattr(rs, "_session", lambda model_path: object())
+    monkeypatch.setattr(rs, "run_chunk", lambda session, left, right: (left, right))
+    samples = np.zeros(rs.CHUNK * 3, np.float32)
+    seen = []
     with pytest.raises(rs.Cancelled):
-        rs.separate("model", np.zeros(rs.CHUNK * 3, np.float32), np.zeros(rs.CHUNK * 3, np.float32), cancelled=lambda: True)
+        rs.separate("model", samples, samples, on_progress=seen.append, cancelled=lambda: bool(seen))
+    assert len(seen) == 1 and seen[0] < 100
+
+
+@pytest.mark.parametrize("error", [MemoryError(), RuntimeError("ONNX Runtime: bad allocation")])
+def test_model_memory_errors_suggest_using_demucs(monkeypatch, error):
+    def load_model(model_path):
+        raise error
+
+    monkeypatch.setattr(rs, "_session", load_model)
+    samples = np.zeros(1, np.float32)
+    with pytest.raises(rs.SeparationMemoryError, match="Demucs") as raised:
+        rs.separate("model", samples, samples)
+    assert raised.value.__cause__ is error
 
 
 class TestDownload:

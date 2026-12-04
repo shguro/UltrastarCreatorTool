@@ -8,6 +8,7 @@ apps/studio/native/src/separate.rs), after Music-Source-Separation-Training's `d
 
 import hashlib
 import os
+from threading import Lock
 from typing import Callable, Optional
 
 import numpy as np
@@ -31,7 +32,12 @@ MODEL_FILE = os.path.join("mel-roformer-c1aba02", "mel-roformer.fp16.onnx")
 class Cancelled(Exception):
     pass
 
-_sessions: dict = {}
+
+class SeparationMemoryError(RuntimeError):
+    pass
+
+
+_inference_lock = Lock()
 _WINDOW = (0.5 - 0.5 * np.cos(2 * np.pi * np.arange(N_FFT) / N_FFT)).astype(np.float32)   # periodic Hann
 
 
@@ -61,16 +67,20 @@ def istft(spec: np.ndarray) -> np.ndarray:
 
 
 def _session(model_path: str):
-    if model_path not in _sessions:
-        import onnxruntime as ort
-        _sessions[model_path] = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
-    return _sessions[model_path]
+    import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    # Avoid keeping large arena blocks or reserving a contiguous memory pattern for these chunks.
+    options.enable_cpu_mem_arena = False
+    options.enable_mem_pattern = False
+    options.intra_op_num_threads = min(4, os.cpu_count() or 1)
+    return ort.InferenceSession(model_path, sess_options=options, providers=["CPUExecutionProvider"])
 
 
-def run_chunk(model_path: str, left: np.ndarray, right: np.ndarray) -> tuple:
+def run_chunk(session, left: np.ndarray, right: np.ndarray) -> tuple:
     specs = [stft(left), stft(right)]
     data = np.stack([specs[0].real.T, specs[0].imag.T, specs[1].real.T, specs[1].imag.T])[None].astype(np.float32)
-    out = _session(model_path).run(["stems_spec"], {"mix_spec": data})[0].reshape(4, BINS, FRAMES)
+    out = session.run(["stems_spec"], {"mix_spec": data})[0].reshape(4, BINS, FRAMES)
     return istft((out[0] + 1j * out[1]).T), istft((out[2] + 1j * out[3]).T)
 
 
@@ -88,6 +98,31 @@ def separate(model_path: str, left: np.ndarray, right: np.ndarray,
              on_progress: Optional[Callable[[int], None]] = None,
              cancelled: Optional[Callable[[], bool]] = None) -> tuple:
     """The vocals (left, right) of a 44.1 kHz stereo song. `cancelled()` is asked before every chunk."""
+    while not _inference_lock.acquire(timeout=.2):
+        if cancelled and cancelled():
+            raise Cancelled()
+    session = None
+    try:
+        if cancelled and cancelled():
+            raise Cancelled()
+        session = _session(model_path)
+        return _separate_chunks(session, left, right, on_progress, cancelled)
+    except Exception as error:
+        details = str(error).lower()
+        if isinstance(error, MemoryError) or any(message in details for message in (
+            "failed to allocate memory", "cannot allocate memory", "out of memory", "bad allocation", "bad_alloc",
+        )):
+            raise SeparationMemoryError(
+                "Mel-Band RoFormer ran out of available memory. Close other memory-heavy apps and try again, "
+                "or choose standard separation (Demucs)."
+            ) from error
+        raise
+    finally:
+        del session
+        _inference_lock.release()
+
+
+def _separate_chunks(session, left, right, on_progress, cancelled):
     length = len(left)
     border = CHUNK - STEP
     offset = border if length > 2 * border else 0
@@ -102,17 +137,17 @@ def separate(model_path: str, left: np.ndarray, right: np.ndarray,
             raise Cancelled()
         end = min(start + CHUNK, total)
         piece = lambda x: np.pad(x[start:end], (0, CHUNK - (end - start)))
-        vl, vr = run_chunk(model_path, piece(left), piece(right))
+        vl, vr = run_chunk(session, piece(left), piece(right))
         window = _chunk_window(start == 0, start + CHUNK >= total)[:end - start]
         result[0, start:end] += vl[:end - start] * window
         result[1, start:end] += vr[:end - start] * window
         weight[start:end] += window
         if on_progress:
             on_progress((k + 1) * 100 // len(starts))
+    vocals = result[:, offset:offset + length]
     w = weight[offset:offset + length]
-    safe = np.where(w > 0, w, 1)
-    return (np.where(w > 0, result[0, offset:offset + length] / safe, 0),
-            np.where(w > 0, result[1, offset:offset + length] / safe, 0))
+    np.divide(vocals, w, out=vocals, where=w > 0)
+    return vocals[0], vocals[1]
 
 
 def model_path(models_dir: str) -> str:
@@ -164,9 +199,9 @@ def separate_vocals(mix_path: str, output_dir: str, models_dir: str,
     audio, _ = librosa.load(mix_path, sr=SAMPLE_RATE, mono=False)
     if audio.ndim == 1:
         audio = np.stack([audio, audio])
-    audio = audio[:2].astype(np.float32)
+    audio = audio[:2].astype(np.float32, copy=False)
     left, right = separate(model_path(models_dir), audio[0], audio[1], on_progress, cancelled)
-    vocals = np.stack([left, right], axis=1).astype(np.float32)
+    vocals = np.stack([left, right], axis=1)
     stem = os.path.splitext(os.path.basename(mix_path))[0]
     vocal_path = os.path.join(output_dir, f"{stem}_vocals.wav")
     instrumental_path = os.path.join(output_dir, f"{stem}_no_vocals.wav")

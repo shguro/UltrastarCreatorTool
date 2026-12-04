@@ -31,6 +31,9 @@ reference songs pitch is the same (within a semitone 79.8 → 79.5 %), misplaced
 Roxanne, 14 → 24 %); on the duet Amada Mia 118–123 → 141 notes on Tune Studio's pitch, octave off 27–32 → 11.
 So it is a choice for hard songs (overlapping voices), not the default.
 
+RoFormer runs one CPU inference session at a time and releases it after each song. It uses up to four CPU
+threads with ONNX Runtime's CPU arena and memory-pattern preallocation disabled to reduce peak memory.
+
 ### 2. Transcription (lyric suggestion)
 `main.py` `transcribe_stream`: WhisperX (faster-whisper, CPU, int8, batch size 4) with the model from the UI preset:
 `fast` = small, `balanced` = medium, otherwise large-v3. WhisperX defaults apply: pyannote voice activity
