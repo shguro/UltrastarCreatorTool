@@ -49,7 +49,7 @@ See [ADR 0001](../decisions/0001-keep-python-sidecar.md) for why the backend sta
 | `services/onset_snapping.py` | Moves syllable starts to nearby spectral onsets |
 | `services/ultrastar.py` | Writes the UltraStar `.txt` and the processing summary |
 | `services/midi_export.py` | MIDI export of the notes |
-| `services/karaoke_video.py` | Renders an instrumental MP4 from the saved editor chart and the selected visual settings |
+| `services/karaoke_video.py` | Renders a karaoke MP4 from the saved editor chart, selected audio mix and visual settings |
 | `services/reference_comparison.py` | Compares output with a verified reference `.txt` (timing metrics) |
 | `services/audio_cleanup.py` | Mutes cleanup sections in the vocal track |
 | `services/backup_service.py` | Session backups |
@@ -75,7 +75,7 @@ On Windows the app data lives in `%APPDATA%\com.ultrastar.creator`.
 4. **Edit** (Step 4): the editor changes notes; segment tools re-run parts of the pipeline on a time range.
 5. **Export** (Step 5): ZIP with `.txt`, audio, images, MIDI.
 
-The [karaoke video](../features/karaoke-video.md) mode in **Export** produces an MP4 from the instrumental stem
+The [karaoke video](../features/karaoke-video.md) mode in **Export** produces an MP4 from the selected mix
 and the same saved chart used by the UltraStar export.
 
 Sessions are JSON files in `sessions/` and are loaded at backend start.

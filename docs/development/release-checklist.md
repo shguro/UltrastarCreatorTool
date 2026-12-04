@@ -43,7 +43,7 @@ Legend: ⏳ not tested · ✅ pass · ❌ fail
 - [ ] ⏳ Upload full mix via file picker
 - [ ] ⏳ Vocal separation (Demucs)
 - [ ] ⏳ Lyrics transcription (WhisperX)
-- [ ] ⏳ Change timing and text in the editor, then open Export and select Karaoke video. Render with a background image and test all three lyric effects. Seek in the preview and confirm the saved MP4 plays in sync with the edited chart.
+- [ ] ⏳ Change timing and text in the editor, then open Export and select Karaoke video. Try an automatic background palette, a fixed preset and a manual color override, as well as the pitch ball and manual mix sliders. Compare the preview clip with the same section of the saved MP4.
 - [ ] ⏳ Generate Ultrastar files
 - [ ] ⏳ Piano roll editor opens with notes
 - [ ] ⏳ Audio plays in sync with notes

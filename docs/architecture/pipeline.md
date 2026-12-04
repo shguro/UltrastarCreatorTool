@@ -201,7 +201,7 @@ If a reference `.txt` is stored for the song, the result is compared to it autom
 
 | Feature | Endpoint | Stages run |
 |---|---|---|
-| Karaoke video | `karaoke-video` | Saved editor chart → beat positions converted to seconds → FFmpeg renders the instrumental MP4. See [karaoke-video.md](../features/karaoke-video.md). |
+| Karaoke video | `karaoke-video` | Saved editor chart → lyric and pitch effects from note timing → FFmpeg renders the preview or full MP4 with the chosen mix. See [karaoke-video.md](../features/karaoke-video.md). |
 | Lyrics-only generation | `generate` (lyrics-only path) | Text and timing placeholders, no audio analysis |
 | Segment preview | `segment-preview` | Whisper on a clip, text only |
 | Segment regenerate | `segment-generate` | Pitch + alignment + melisma on a clip (Whisper only if forced alignment falls back), see [segment-regenerate.md](../features/segment-regenerate.md) |

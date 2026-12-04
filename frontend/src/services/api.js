@@ -11,7 +11,7 @@ const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 export const inTauriApp = isTauri;
 const BASE = isTauri ? 'http://localhost:8001/api' : '/api';
 
-async function request(method, path, body = null, isFormData = false, silent = false, signal = null) {
+async function request(method, path, body = null, isFormData = false, silent = false, signal = null, responseType = 'json') {
   const url = `${BASE}${path}`;
   const options = { method };
   if (signal) options.signal = signal;
@@ -40,6 +40,7 @@ async function request(method, path, body = null, isFormData = false, silent = f
     throw new Error(`API error ${response.status}: ${errorDetail}`);
   }
 
+  if (responseType === 'blob') return response.blob();
   const data = await response.json();
   console.log(`[API] ✅ ${method} ${url} →`, data);
   return data;
@@ -318,6 +319,10 @@ export async function generateUltrastar(sessionId, signal = null) {
 
 export function startKaraokeVideo(sessionId, options) {
   return request('POST', `/karaoke-video/${sessionId}`, options);
+}
+
+export function previewKaraokeVideo(sessionId, options, signal) {
+  return request('POST', `/karaoke-video/${sessionId}?preview=true`, options, false, false, signal, 'blob');
 }
 
 export function getKaraokeVideoStatus(sessionId) {

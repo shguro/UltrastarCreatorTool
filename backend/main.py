@@ -1978,14 +1978,16 @@ def _require_this_app(request: Request) -> None:
 
 
 _karaoke_jobs: dict[str, dict] = {}
+_KARAOKE_RENDERER_VERSION = 5
 
 
 def _karaoke_path(session_id: str) -> str:
     return os.path.join(SESSIONS_DIR, session_id, "karaoke.mp4")
 
 
-def _karaoke_source(session: dict, use_background: bool) -> dict:
+def _karaoke_source(session: dict, use_background: bool, mix: str = "instrumental") -> dict:
     import hashlib
+    from services.karaoke_video import MIX_TRACKS
 
     content = (session.get("result") or {}).get("ultrastar_content") or ""
     timing_chart = "\n".join(line for line in content.splitlines()
@@ -1997,19 +1999,25 @@ def _karaoke_source(session: dict, use_background: bool) -> dict:
         except OSError:
             return None
 
+    backing, *vocals = MIX_TRACKS[mix]
     return {
         "chart": hashlib.sha256(timing_chart.encode("utf-8")).hexdigest(),
         "song": _song_base(session),
         "title": session.get("title") or "",
         "artist": session.get("artist") or "",
-        "audio": file_stamp(session.get("instrumental_audio")),
+        "audio": file_stamp(session.get(backing)),
+        **({"vocals": file_stamp(session.get(vocals[0]))} if vocals else {}),
         "background": file_stamp(session.get("bgimage_file")) if use_background else None,
     }
 
 
 def _karaoke_is_current(session: dict) -> bool:
     settings = session.get("karaoke_settings") or {}
-    return settings.get("source") == _karaoke_source(session, settings.get("use_background", False))
+    if settings.get("renderer") != _KARAOKE_RENDERER_VERSION:
+        return False
+    return settings.get("source") == _karaoke_source(
+        session, settings.get("use_background", False), settings.get("mix", "instrumental")
+    )
 
 
 def _karaoke_ready(session_id: str) -> tuple[str, str]:
@@ -2025,10 +2033,14 @@ def _karaoke_ready(session_id: str) -> tuple[str, str]:
 
 
 @app.post("/api/karaoke-video/{session_id}", status_code=202)
-async def start_karaoke_video(session_id: str, request: Request, background_tasks: BackgroundTasks):
+async def start_karaoke_video(session_id: str, request: Request, background_tasks: BackgroundTasks, preview: bool = False):
+    from dataclasses import asdict
     from pathlib import Path
     import asyncio
-    from services.karaoke_video import HIGHLIGHTS, create_karaoke_video
+    from starlette.background import BackgroundTask
+    from services.karaoke_video import (
+        DEFAULT_VOCAL_PERCENT, HIGHLIGHTS, create_karaoke_video, preset_look, select_layout, select_mix,
+    )
     from services.song_export import ExportTargetError
 
     _require_this_app(request)
@@ -2045,14 +2057,20 @@ async def start_karaoke_video(session_id: str, request: Request, background_task
     content = (session.get("result") or {}).get("ultrastar_content")
     if not content:
         raise HTTPException(status_code=400, detail="Generate a chart and save the lyrics in the editor first.")
-    instrumental = session.get("instrumental_audio")
-    if not instrumental or not os.path.isfile(instrumental):
-        raise HTTPException(status_code=400, detail="Extract vocals in Upload first to create the instrumental track.")
     highlight = body.get("highlight", "syllables")
     if highlight not in HIGHLIGHTS:
         raise HTTPException(status_code=400, detail="Choose a supported lyric highlight style.")
+    mix_mode = body.get("mix", "original")
     use_background = body.get("use_background") is True
-    source = _karaoke_source(session, use_background)
+    palette = body.get("palette", "custom" if "look" in body else "automatic")
+    try:
+        mix = select_mix(session, mix_mode, body.get("vocal_percent", DEFAULT_VOCAL_PERCENT),
+                         body.get("backing_percent", 100))
+        look = preset_look(palette, body.get("look", {}), session.get("bgimage_file") if use_background else None)
+        layout = select_layout(body.get("layout", {}))
+    except ExportTargetError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    source = _karaoke_source(session, use_background, mix_mode)
     background = None
     if use_background:
         if not source["background"]:
@@ -2061,17 +2079,35 @@ async def start_karaoke_video(session_id: str, request: Request, background_task
             background = Path(source["background"][0]).read_bytes()
         except OSError as error:
             raise HTTPException(status_code=400, detail="The background image could not be read.") from error
-    settings = {"highlight": highlight, "use_background": use_background, "source": source}
+    if preview:
+        folder = tempfile.TemporaryDirectory(prefix="karaoke-preview-")
+        clip = Path(folder.name) / "preview.mp4"
+        try:
+            await asyncio.to_thread(create_karaoke_video, ffmpeg, mix, content, source["title"], source["artist"],
+                                    highlight, background, clip, preview=True, look=look, layout=layout)
+        except ExportTargetError as error:
+            folder.cleanup()
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        except BaseException:
+            folder.cleanup()
+            raise
+        return FileResponse(clip, media_type="video/mp4", headers={"Cache-Control": "no-store"},
+                            background=BackgroundTask(folder.cleanup))
+
+    choices = {"highlight": highlight, "use_background": use_background, "mix": mix_mode,
+               "vocal_percent": mix.vocal_percent, "backing_percent": mix.backing_percent, "look": asdict(look),
+               "palette": palette, "layout": asdict(layout)}
+    settings = {**choices, "source": source, "renderer": _KARAOKE_RENDERER_VERSION}
     output = Path(_karaoke_path(session_id))
-    job = {"status": "rendering", "highlight": highlight, "use_background": use_background}
+    job = {"status": "rendering", **choices}
     _karaoke_jobs[session_id] = job
     session.pop("karaoke_error", None)
 
     async def render():
         try:
             output.parent.mkdir(parents=True, exist_ok=True)
-            await asyncio.to_thread(create_karaoke_video, ffmpeg, instrumental, content, source["title"], source["artist"],
-                                    highlight, background, output)
+            await asyncio.to_thread(create_karaoke_video, ffmpeg, mix, content, source["title"], source["artist"],
+                                    highlight, background, output, look=look, layout=layout)
             session["karaoke_filename"] = f"{source['song']} - Karaoke.mp4"
             session["karaoke_settings"] = settings
             save_session(session_id)
@@ -2089,11 +2125,17 @@ async def start_karaoke_video(session_id: str, request: Request, background_task
 
 @app.get("/api/karaoke-video/{session_id}")
 async def karaoke_video_status(session_id: str):
+    from dataclasses import asdict
+    from services.karaoke_video import DEFAULT_LAYOUT, DEFAULT_LOOK, available_mixes, color_presets, recommended_palette
+
     session = sessions.get(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
+    capabilities = {"audio_mixes": available_mixes(session), "default_look": asdict(DEFAULT_LOOK),
+                    "default_layout": asdict(DEFAULT_LAYOUT),
+                    "color_presets": color_presets(), "recommended_palette": recommended_palette(session.get("bgimage_file"))}
     if session_id in _karaoke_jobs:
-        return _karaoke_jobs[session_id]
+        return {**_karaoke_jobs[session_id], **capabilities}
     exists = bool(session.get("karaoke_filename") and os.path.isfile(_karaoke_path(session_id)))
     status = ("ready" if _karaoke_is_current(session) else "outdated") if exists else "idle"
     settings = session.get("karaoke_settings") or {}
@@ -2102,7 +2144,13 @@ async def karaoke_video_status(session_id: str):
         "filename": session.get("karaoke_filename") if exists else None,
         "highlight": settings.get("highlight"),
         "use_background": settings.get("use_background"),
-        "has_instrumental": bool(_karaoke_source(session, False)["audio"]),
+        "mix": settings.get("mix"),
+        "vocal_percent": settings.get("vocal_percent"),
+        "backing_percent": settings.get("backing_percent"),
+        "look": settings.get("look"),
+        "layout": settings.get("layout"),
+        "palette": settings.get("palette"),
+        **capabilities,
         "error": session.get("karaoke_error"),
     }
 
