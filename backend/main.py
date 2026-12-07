@@ -2147,6 +2147,11 @@ async def karaoke_video_chapters(session_id: str, duet: str = "both"):
 
 @app.post("/api/karaoke-video/{session_id}", status_code=202)
 async def start_karaoke_video(session_id: str, request: Request, background_tasks: BackgroundTasks, preview: bool = False):
+    _require_this_app(request)
+    return await _start_karaoke_video(session_id, await request.json(), background_tasks, preview)
+
+
+async def _start_karaoke_video(session_id: str, body: dict, background_tasks: BackgroundTasks, preview: bool = False):
     from dataclasses import asdict
     from pathlib import Path
     from uuid import uuid4
@@ -2159,8 +2164,6 @@ async def start_karaoke_video(session_id: str, request: Request, background_task
     )
     from services.song_export import ExportTargetError
 
-    _require_this_app(request)
-    body = await request.json()
     session = sessions.get(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -2574,7 +2577,7 @@ async def download_video(session_id: str):
 
 
 @app.get("/api/youtube/import-stream")
-async def youtube_import_stream(video_id: str, session_id: str = ""):
+async def youtube_import_stream(video_id: str, session_id: str = "", subtitle_language: str = ""):
     """SSE: download a YouTube video's audio as the full mix, into `session_id` or a new session.
 
     Events: {phase: "tools"|"download"|"convert"|"done"|"error", message, percent?, session_id?, ...}.
@@ -2622,17 +2625,18 @@ async def youtube_import_stream(video_id: str, session_id: str = ""):
                 outcome["details"] = details
                 # The uploader's subtitles, if any, as the song's first lyrics (Step 2's YouTube tab). Automatic
                 # captions are left to the tab's button: speech recognition is weak on singing.
-                from services.youtube import subtitle_tracks, vtt_to_lyrics
+                from services.youtube import pick_track, subtitle_tracks, vtt_to_lyrics
                 tracks = subtitle_tracks({"subtitles": {k: [] for k in details.get("subtitle_languages") or []}},
-                                         details.get("language"))
+                                         subtitle_language or details.get("language"))
                 outcome["subtitle_tracks"] = tracks
-                if tracks and not cancelled.is_set():
+                track = pick_track(tracks, [subtitle_language]) if subtitle_language else next(iter(tracks), None)
+                if track and not cancelled.is_set():
                     updates.put(("subtitles", "Loading the video's subtitles…", None))
                     subs_folder = os.path.join(folder, "subtitles")
                     try:
-                        text = vtt_to_lyrics(yt.subtitles(video_id, tracks[0], subs_folder))
+                        text = vtt_to_lyrics(yt.subtitles(video_id, track, subs_folder))
                         if text:
-                            outcome["subtitles"] = (tracks[0], text)
+                            outcome["subtitles"] = (track, text)
                     except Exception as e:  # no lyrics then: the download itself worked
                         log_step("YOUTUBE", f"Subtitles not loaded: {type(e).__name__}: {e}")
                     finally:
@@ -3988,7 +3992,7 @@ async def transcribe_stream(session_id: str, language: str = "en", use_cleaned: 
 
 
 @app.post("/api/transcribe/{session_id}")
-def transcribe_audio(session_id: str, language: str = Form("en"), model_preset: str = Form("balanced")):
+def transcribe_audio(session_id: str, language: Optional[str] = Form("en"), model_preset: str = Form("balanced")):
     """Transcribe vocal audio using WhisperX with phoneme-level forced alignment.
     
     WhisperX provides ~50ms word boundaries (vs ~200ms for vanilla Whisper)
@@ -4036,6 +4040,7 @@ def transcribe_audio(session_id: str, language: str = Form("en"), model_preset: 
         # Step 1: Initial transcription (same quality as vanilla Whisper)
         log_step("WHISPERX", "Running transcription...")
         result = model.transcribe(audio, batch_size=4, language=language)
+        language = language or result.get("language") or "en"
         
         # Step 2: Forced alignment with wav2vec2 for precise word boundaries
         log_step("WHISPERX", "Running forced alignment (wav2vec2)...")
@@ -4167,6 +4172,7 @@ def transcribe_audio(session_id: str, language: str = Form("en"), model_preset: 
             language=language,
             word_timestamps=True,
         )
+        language = language or result.get("language") or "en"
         
         lines = []
         all_words = []
@@ -6748,6 +6754,18 @@ async def save_mic_trail(session_id: str, trail: str = Form(...), audio: UploadF
     return result
 
 
+from pathlib import Path
+from services.automatic_video import VideoPipeline, create_router
+
+automatic_video_router = create_router(VideoPipeline(
+    sessions=sessions, youtube_import=youtube_import_stream, upload=upload_audio, separate=_roformer_extraction,
+    transcribe=transcribe_audio, lyrics_search=lyrics_search, submit_lyrics=submit_lyrics, generate=generate_ultrastar_files,
+    save_session=save_session,
+    save_background=upload_bgimage, render=_start_karaoke_video, video=karaoke_video_file, bundle=karaoke_video_bundle,
+), Path(_DATA_DIR) / "karaoke-presets.json")
+app.include_router(automatic_video_router)
+
+
 if __name__ == "__main__":
     import uvicorn
 
@@ -6788,5 +6806,25 @@ if __name__ == "__main__":
         log_step("PRELOAD", f"SDL preload skipped: {_preload_err}")
 
     log_step("SERVER", "Starting Ultrastar Song Generator v2.0")
-    # Only this computer: the export endpoints write to any folder the user chooses
-    uvicorn.run(app, host="127.0.0.1", port=8001, log_level="info")
+    lan_host = os.environ.get("ULTRASTAR_LAN_HOST")
+    if lan_host:
+        from ipaddress import IPv4Address
+        from socket import socket
+        from services.automatic_video import lan_access
+
+        address = IPv4Address(lan_host)
+        if address.is_loopback or address.is_unspecified:
+            raise SystemExit("ULTRASTAR_LAN_HOST must be the computer's LAN IPv4 address.")
+        dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+        if not (dist / "automatic.html").is_file():
+            raise SystemExit("Build the frontend with npm run build before enabling LAN access.")
+        server = uvicorn.Server(uvicorn.Config(lan_access(app, automatic_video_router, dist, str(address)),
+                                               log_level="info"))
+        with socket() as local_socket, socket() as lan_socket:
+            local_socket.bind(("127.0.0.1", 8001))
+            lan_socket.bind((str(address), 8001))
+            log_step("SERVER", f"Automatic karaoke video over LAN at http://{address}:8001/")
+            server.run(sockets=[local_socket, lan_socket])
+    else:
+        # Full app on this computer only: export endpoints write to folders selected by the user.
+        uvicorn.run(app, host="127.0.0.1", port=8001, log_level="info")

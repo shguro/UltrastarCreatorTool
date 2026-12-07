@@ -1,6 +1,7 @@
 """Naming a song's audio files after it: "Artist - Title.wav", "Artist - Title [Vocals].wav"."""
 
 import os
+from pathlib import PureWindowsPath
 
 from utils.logger import log_step
 
@@ -11,6 +12,11 @@ def safe_filename(name: str) -> str:
     """`name` without characters file systems forbid, at most 120 characters, never empty."""
     cleaned = "".join(c for c in name if c not in _FORBIDDEN).strip(" .")
     return cleaned[:120] or "Untitled song"
+
+
+def upload_filename(name: str | None) -> str:
+    filename = safe_filename(PureWindowsPath(name or "").name)
+    return f"Audio {filename}" if PureWindowsPath(filename).is_reserved() else filename
 
 
 def rename_audio_to_song(session: dict) -> list:

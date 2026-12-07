@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { fileURLToPath } from 'node:url';
 
 // https://vitejs.dev/config/
 export default defineConfig({
@@ -27,6 +28,12 @@ export default defineConfig({
   // Ensure build output goes to dist/ (matches tauri.conf.json frontendDist)
   build: {
     outDir: 'dist',
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL('./index.html', import.meta.url)),
+        automatic: fileURLToPath(new URL('./automatic.html', import.meta.url)),
+      },
+    },
   },
 
   // Tauri uses ES modules

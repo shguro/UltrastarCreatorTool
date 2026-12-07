@@ -330,6 +330,12 @@
   </div>
 
   <div class="cards">
+    <a class="card card-new" href="./automatic.html">
+      <div class="card-icon" aria-hidden="true">▶</div>
+      <h3>Automatic Karaoke Video</h3>
+      <p>Turn a YouTube link or audio file into an MP4 in one step</p>
+    </a>
+
     <!-- Create New -->
     <button class="card card-new" on:click={startNewSong} disabled={!backendOnline}>
       <div class="card-icon">✨</div>

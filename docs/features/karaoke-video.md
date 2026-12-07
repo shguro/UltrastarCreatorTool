@@ -9,6 +9,31 @@
 5. Use **Preview clip** to check up to 12 seconds. Set a start time under **Preview position and screen size**, pick **Preview this line** in the lyric list, or open **Video preview** at the editor playhead. The same panel can show the clip at phone width with a safe area guide.
 6. Choose **Render MP4** to save the primary video. If you request more audio mixes or companion files, the export also makes a downloadable ZIP.
 
+## Automatic video and local network access
+
+Open **Automatic Karaoke Video** on the home screen. Enter a YouTube link or select an audio file, then choose a saved
+video preset and an optional JPG, PNG or WebP background. You can also choose the singing language or let the app detect
+it. You can override the audio mix, colors and lyric effect for the current video. The standard option uses the
+instrumental. The backend imports the audio and separates it with Mel-Band RoFormer. It uses matching uploader subtitles
+when available, then looks up the recommended LRCLIB match using the artist and title. Transcription supplies the text
+when neither source has a suitable match. The app generates a chart and renders the MP4 without further input. It keeps
+processing when the browser closes. Return to the same page in the same browser to see the result and
+download it. A completed download remains available after the backend restarts. The generated song is also available
+in the desktop app's projects.
+
+For a repo instance on Windows, build the frontend and start the backend with the computer's LAN IPv4 address.
+
+```powershell
+Push-Location frontend
+npm run build
+Pop-Location
+$env:ULTRASTAR_LAN_HOST = '192.168.1.25'
+.\.venv\Scripts\python.exe backend/main.py
+```
+
+Open `http://192.168.1.25:8001/` on a phone on the same local network, substituting the computer's address. The LAN
+listener serves the automatic video page and its job API. The full editor API listens on loopback.
+
 ## Saved presets
 
 Open **Saved video presets**, enter a name and choose **Save as new**. Select a saved preset on another song to apply it, or use **Update preset** to save your latest settings. Presets store the effect, palette, strength, layout, background preference, mix levels, additional versions and files, singing cues, duet presentation and title card branding. They are shared between songs in the same app installation. The chosen background and cover come from each song's assets. Manual line breaks, section markers and preview position belong to the song or preview.
