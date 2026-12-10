@@ -25,7 +25,7 @@ pip install pyinstaller
 
 # Install AI packages (bundled into the sidecar at build time — not downloaded by the user)
 # The Python CODE must be in the sidecar; model WEIGHTS (~2 GB) are downloaded on first app launch.
-# CPU-only PyTorch (smaller); swap 'cpu' for 'cu121' etc. if you have a CUDA GPU.
+# CPU-only PyTorch for the bundled build. See below for local NVIDIA acceleration.
 pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
 pip install whisperx demucs
 
@@ -36,7 +36,22 @@ npm install
 
 ---
 
-## NVIDIA CUDA for RoFormer
+## Local NVIDIA GPU acceleration
+
+For WhisperX transcription and word alignment and for Demucs, use CUDA-enabled PyTorch. Match the versions of
+PyTorch, TorchAudio and TorchVision already required by your environment. For example, with PyTorch 2.8:
+
+```powershell
+python -m pip install torch==2.8.0+cu128 torchaudio==2.8.0+cu128 torchvision==0.23.0+cu128 --index-url https://download.pytorch.org/whl/cu128
+$torchLib = python -c "import torch; from pathlib import Path; print(Path(torch.__file__).parent / 'lib')"
+$env:PATH = "$torchLib;$env:PATH"
+python -c "import torch, ctranslate2; print(torch.cuda.is_available(), ctranslate2.get_cuda_device_count())"
+```
+
+Launch the backend from the same shell so CTranslate2 can find the CUDA 12 cuBLAS and cuDNN 9 DLLs.
+The backend log records the selected WhisperX and PyTorch devices and any CPU fallback.
+
+### ONNX models
 
 For a local Python backend on an NVIDIA GPU, install the CUDA variant of ONNX Runtime after the other AI
 dependencies. The variants share the `onnxruntime` import. New Windows release builds bundle DirectML for ONNX models on compatible AMD, Intel and NVIDIA GPUs. For the same setup locally, replace the CPU wheel with `onnxruntime-directml==1.24.4` after installing WhisperX.

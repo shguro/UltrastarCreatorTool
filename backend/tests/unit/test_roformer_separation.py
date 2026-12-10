@@ -67,11 +67,12 @@ def test_cuda_error_retries_only_the_failing_chunk_on_cpu(monkeypatch):
 @pytest.mark.parametrize("cuda_disabled", [False, True])
 def test_uses_cpu_when_cuda_fails_to_load_or_is_disabled(monkeypatch, cuda_disabled):
     cuda = Mock(side_effect=RuntimeError("GPU unavailable"))
-    cpu = object()
+    cpu = Mock()
     fake_runtime(monkeypatch, cuda, cpu)
     if cuda_disabled:
         monkeypatch.setenv("ULTRASTAR_ROFORMER_DEVICE", "cpu")
-    assert rs._session("model") is cpu
+    assert rs._session("model").run(["stems_spec"], {}) is cpu.run.return_value
+    cpu.run.assert_called_once_with(["stems_spec"], {})
     assert cuda.call_count == (0 if cuda_disabled else 1)
 
 

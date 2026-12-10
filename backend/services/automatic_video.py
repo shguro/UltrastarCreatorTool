@@ -16,6 +16,7 @@ from PIL import Image, UnidentifiedImageError
 from starlette.datastructures import Headers
 
 from services.hyphenation import hyphenate_lyrics
+from services.inference import run_with_inference_progress
 from services.karaoke_extras import load_presets, preset_options
 from services.song_export import ExportTargetError
 from services.song_files import upload_filename
@@ -93,7 +94,8 @@ async def select_lyrics(pipeline: VideoPipeline, job: dict, session_id: str,
                         return published, language, "LRCLIB"
 
     job["message"] = "Detecting the lyrics language…" if published else "Transcribing the vocals…"
-    response = await asyncio.to_thread(pipeline.transcribe, session_id, language, "balanced")
+    response = await asyncio.to_thread(run_with_inference_progress, lambda device: job.update(inference=device),
+                                       pipeline.transcribe, session_id, language, "balanced")
     transcript = json.loads(response.body)
     language = requested_language or transcript.get("language") or language or "en"
     return (published, language, "LRCLIB") if published else (transcript["text"], language, "Transcription")
@@ -122,20 +124,25 @@ async def run_video(pipeline: VideoPipeline, job: dict, options: dict, vid: str 
             job["message"] = event["message"]
         if "percent" in event:
             job["percent"] = event["percent"]
+        if "inference" in event:
+            job["inference"] = event["inference"]
 
-    job.update(phase="lyrics", message="Preparing the lyrics…", percent=None)
+    job.update(phase="lyrics", message="Preparing the lyrics…", percent=None, inference=None)
     text, language, source = await select_lyrics(pipeline, job, session_id, language)
     if not text.strip():
         raise RuntimeError("No sung lyrics were found in this audio.")
+    job["inference"] = {"stage": "Hyphenation", "device": "CPU"}
     lyrics = hyphenate_lyrics(text, language)["hyphenated"]
     submitted = await pipeline.submit_lyrics(session_id, lyrics, artist, title, language)
     if not submitted["syllable_count"]:
         raise RuntimeError("There are no syllables to render in this song.")
 
-    job.update(phase="chart", message="Generating the karaoke chart…", lyrics_source=source, language=language)
+    job.update(phase="chart", message="Generating the karaoke chart…", lyrics_source=source, language=language,
+               inference=None)
     await asyncio.to_thread(pipeline.generate, session_id)
 
-    job.update(phase="video", message="Rendering the MP4…")
+    job.update(phase="video", message="Rendering the MP4…",
+               inference={"stage": "Video encoding (libx264)", "device": "CPU"})
     render_tasks = BackgroundTasks()
     await pipeline.render(session_id, options, render_tasks)
     await render_tasks()
@@ -145,7 +152,7 @@ async def run_video(pipeline: VideoPipeline, job: dict, options: dict, vid: str 
     if not filename:
         raise RuntimeError("The video renderer returned no MP4.")
     job.update(phase="ready", message="Your video is ready.", percent=100, filename=filename,
-               bundle=bool(session.get("karaoke_bundle")))
+               bundle=bool(session.get("karaoke_bundle")), inference=None)
     session["automatic_video_job"] = {key: value for key, value in job.items() if key != "session_id"}
     pipeline.save_session(session_id)
 
@@ -182,7 +189,8 @@ def create_router(pipeline: VideoPipeline, preset_path: Path) -> APIRouter:
         progress = pipeline.sessions.get(job.get("session_id"), {}).get("generation_progress") or {}
         result = {key: value for key, value in job.items() if key != "session_id"}
         if job["phase"] == "chart":
-            result.update(step=progress.get("step"), percent=progress.get("percent"))
+            result.update(step=progress.get("step"), percent=progress.get("percent"),
+                          inference=progress.get("inference"))
         return result
 
     @router.get("/presets")

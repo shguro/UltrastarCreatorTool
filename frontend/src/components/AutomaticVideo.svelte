@@ -1,4 +1,5 @@
 <script>
+  import InferenceStatus from './InferenceStatus.svelte';
   import { onMount } from 'svelte';
   import { SUPPORTED_LANGUAGES, languageName } from '../lib/languages';
   import { inTauriApp } from '../services/api.js';
@@ -208,6 +209,7 @@
         {/each}
       </ol>
       <p role="status">{chartSteps[job?.step] || job?.message || 'Restoring your video job…'}</p>
+      {#if job?.phase !== 'error'}<InferenceStatus inference={job?.inference} />{/if}
       {#if job?.lyrics_source}<p class="muted">Lyrics from {job.lyrics_source} · {languageName(job.language)}</p>{/if}
       {#if active}
         {#if Number.isFinite(job?.percent)}

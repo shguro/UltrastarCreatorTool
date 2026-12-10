@@ -1,4 +1,5 @@
 <script>
+  import InferenceStatus from './InferenceStatus.svelte';
   import { onDestroy, onMount, tick } from 'svelte';
   import KaraokeVideoOptions from './KaraokeVideoOptions.svelte';
   import KaraokeVideoLines from './KaraokeVideoLines.svelte';
@@ -495,6 +496,7 @@
 {/if}
 {#if busy || previewRequest}
   <progress aria-label={busy ? 'Rendering karaoke video' : 'Preparing preview clip'}></progress>
+  <InferenceStatus inference={{ stage: 'Video encoding (libx264)', device: 'CPU' }} />
 {:else if sample}
   <p>Preview clip · up to 12 seconds</p>
   <div class:phone={mobilePreview} class="video-frame">

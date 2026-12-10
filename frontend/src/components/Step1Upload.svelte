@@ -1,4 +1,5 @@
 <script>
+  import InferenceStatus from './InferenceStatus.svelte';
   import TransferModal from './TransferModal.svelte';
   import { sessionId, uploadData, currentStep, isProcessing, processingStatus, errorMessage, lyricsData, generationResult, generationLog, generationShowPreview } from '../stores/appStore.js';
   import SongNameModal from './SongNameModal.svelte';
@@ -20,6 +21,7 @@
   let extractStatus = '';
   let extractPhase = '';   // 'loading'|'separating'|'heartbeat'|'done'|'error'|'cancelled'
   let extractElapsed = 0;
+  let extractInference = null;
   let extractEngine = 'demucs';   // 'demucs' | 'roformer'
   let extractPercent = null;      // RoFormer reports progress (download, separation)
   let stopExtractStream = null;
@@ -202,12 +204,14 @@
     extractElapsed = 0;
     extractEngine = engine;
     extractPercent = null;
+    extractInference = null;
     extractModalOpen = true;
 
     stopExtractStream = streamExtractVocals($sessionId, (event) => {
       extractPhase = event.phase;
       if (event.message) extractStatus = event.message;
       if (event.percent !== undefined) extractPercent = event.percent;
+      if (event.inference !== undefined) extractInference = event.inference;
 
       if (event.phase === 'separating') {
         extractPercent = 0;
@@ -469,6 +473,7 @@
       </div>
 
       <p class="extract-modal-status">{extractStatus}</p>
+      <InferenceStatus inference={extractInference} />
 
       {#if extractPhase === 'downloading' && extractPercent !== null}
         <progress max="100" value={extractPercent}></progress>

@@ -142,7 +142,8 @@ sessions: dict = {}
 
 # Shared model cache keyed by model name — prevents loading the same weights multiple times.
 # Used by segment preview, main transcription, and upload preview.
-from services.inference import align_with_whisperx, transcribe_with_whisperx
+from services.inference import (align_with_whisperx, report_inference, report_torch_inference,
+                                run_with_inference_progress, transcribe_with_whisperx)
 _whisper_model_cache: dict = {}   # model_name -> whisper model
 
 
@@ -332,6 +333,7 @@ def _transcribe_preview_clip(audio_path: str, language: str = "en") -> tuple[lis
             log_step("SEGMENT_PREVIEW", f"Loading Whisper {_model_name} model (first call — cached for reuse)")
             _whisper_model_cache[_model_name] = whisper.load_model(_model_name)
         model = _whisper_model_cache[_model_name]
+        report_torch_inference("Whisper transcription", model.device)
         result = model.transcribe(audio_path, language=whisper_lang, word_timestamps=False)
         segments = result.get("segments", []) or []
 
@@ -2809,12 +2811,16 @@ async def extract_vocals_stream(session_id: str, engine: str = "demucs"):
         audio_path = session["original_audio"]
 
         # Launch demucs in a thread pool so the event loop stays responsive
-        progress = {"percent": None}
+        progress = {"percent": None, "inference": None}
 
         def on_progress(percent: int):
             progress["percent"] = percent
 
-        executor_future = loop.run_in_executor(None, separate_vocals, audio_path, output_dir, on_progress)
+        def report_device(inference):
+            progress["inference"] = inference
+
+        executor_future = loop.run_in_executor(
+            None, run_with_inference_progress, report_device, separate_vocals, audio_path, output_dir, on_progress)
 
         yield _send("separating", "Separating vocals — may take 1–5 minutes depending on song length…")
 
@@ -2826,10 +2832,7 @@ async def extract_vocals_stream(session_id: str, engine: str = "demucs"):
                 yield _send("cancelled", "Extraction cancelled")
                 return
             elapsed = int(loop.time() - start)
-            if progress["percent"] is None:
-                yield _send("heartbeat", "", elapsed=elapsed)
-            else:
-                yield _send("heartbeat", "", elapsed=elapsed, percent=progress["percent"])
+            yield _send("heartbeat", "", elapsed=elapsed, **progress)
             try:
                 await asyncio.wait_for(asyncio.shield(executor_future), timeout=1.0)
             except asyncio.TimeoutError:
@@ -2860,7 +2863,8 @@ async def extract_vocals_stream(session_id: str, engine: str = "demucs"):
         _update_txt_asset_headers(session)
         save_session(session_id)
         log_step("SEPARATE", f"Session {session_id}: vocals extracted via SSE stream")
-        yield _send("done", "Vocals extracted successfully!", vocal_url=f"/api/preview-audio/{session_id}/vocals")
+        yield _send("done", "Vocals extracted successfully!", inference=progress["inference"],
+                    vocal_url=f"/api/preview-audio/{session_id}/vocals")
 
     return StreamingResponse(
         event_generator(),
@@ -2892,7 +2896,7 @@ async def _roformer_extraction(session: dict, session_id: str, send):
     session["extract_cancelled"] = False
     cancelled = lambda: bool(session.get("extract_cancelled"))
     loop = asyncio.get_event_loop()
-    state = {"percent": 0}
+    state = {"percent": 0, "inference": None}
 
     async def wait(future, phase, message):
         start = loop.time()
@@ -2900,7 +2904,7 @@ async def _roformer_extraction(session: dict, session_id: str, send):
             if cancelled():
                 return
             yield send("heartbeat" if phase == "separating" else phase, message,
-                       elapsed=int(loop.time() - start), percent=state["percent"])
+                       elapsed=int(loop.time() - start), **state)
             try:
                 await asyncio.wait_for(asyncio.shield(future), timeout=2.0)
             except asyncio.TimeoutError:
@@ -2925,8 +2929,9 @@ async def _roformer_extraction(session: dict, session_id: str, send):
     session["status"] = "extracting_vocals"
     output_dir = os.path.join(UPLOAD_DIR, session_id)
     yield send("separating", "Separating vocals with Mel-Band RoFormer…")
-    future = loop.run_in_executor(None, lambda: rs.separate_vocals(
-        session["original_audio"], output_dir, MODELS_DIR, lambda p: state.update(percent=p), cancelled))
+    future = loop.run_in_executor(None, run_with_inference_progress, lambda device: state.update(inference=device),
+                                  rs.separate_vocals, session["original_audio"], output_dir, MODELS_DIR,
+                                  lambda p: state.update(percent=p), cancelled)
     async for event in wait(future, "separating", ""):
         yield event
     if cancelled():
@@ -2945,7 +2950,8 @@ async def _roformer_extraction(session: dict, session_id: str, send):
     vocal_path, instrumental_path = future.result()
     _store_extracted(session, session_id, vocal_path, instrumental_path)
     log_step("SEPARATE", f"Session {session_id}: vocals extracted with Mel-Band RoFormer")
-    yield send("done", "Vocals extracted successfully!", vocal_url=f"/api/preview-audio/{session_id}/vocals")
+    yield send("done", "Vocals extracted successfully!", inference=state["inference"],
+               vocal_url=f"/api/preview-audio/{session_id}/vocals")
 
 
 @app.post("/api/upload-vocals/{session_id}")
@@ -3151,8 +3157,39 @@ def _media_range_response(path: str, request: Request, content_type: str):
         )
 
 
+_editor_inference_jobs = {}
+
+
+@app.get("/api/editor-inference/{progress_id}")
+async def editor_inference(progress_id: str):
+    return _editor_inference_jobs.get(progress_id, {"inference": None})
+
+
+async def _run_editor_inference(progress_id, operation, *args):
+    from starlette.concurrency import run_in_threadpool
+
+    if not progress_id:
+        return await run_in_threadpool(operation, *args)
+    if progress_id in _editor_inference_jobs:
+        raise HTTPException(409, "This editor job is already running")
+    progress = {"inference": {"stage": "Preparing audio", "device": "CPU"}}
+    _editor_inference_jobs[progress_id] = progress
+
+    def report_device(inference):
+        progress["inference"] = inference
+
+    try:
+        return await run_in_threadpool(run_with_inference_progress, report_device, operation, *args)
+    finally:
+        _editor_inference_jobs.pop(progress_id, None)
+
+
 @app.post("/api/segment-preview/{session_id}")
-async def segment_preview(session_id: str, request: Request):
+async def segment_preview(session_id: str, request: Request, progress_id: str = ""):
+    return await _run_editor_inference(progress_id, _segment_preview, session_id, await request.json())
+
+
+def _segment_preview(session_id: str, body: dict):
     """Transcribe an isolated local clip for Step4 segment preview.
 
     Request JSON:
@@ -3165,7 +3202,6 @@ async def segment_preview(session_id: str, request: Request):
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
-    body = await request.json()
     try:
         start_ms = float(body.get("start_ms"))
         end_ms = float(body.get("end_ms"))
@@ -3199,7 +3235,7 @@ async def segment_preview(session_id: str, request: Request):
     os.makedirs(temp_dir, exist_ok=True)
     _cleanup_session_temp_dir(session_id)
 
-    clip_name = f"segment_preview_{int(time.time() * 1000)}_{int(start_ms)}_{int(end_ms)}.wav"
+    clip_name = f"segment_preview_{uuid.uuid4().hex}.wav"
     clip_path = os.path.join(temp_dir, clip_name)
 
     try:
@@ -3233,7 +3269,12 @@ async def segment_preview_upload(
     session_id: str,
     recording: UploadFile = File(...),
     language: str = Form("en"),
+    progress_id: str = "",
 ):
+    return await _run_editor_inference(progress_id, _segment_preview_upload, session_id, recording, language)
+
+
+def _segment_preview_upload(session_id: str, recording: UploadFile, language: str):
     """Transcribe an uploaded temporary recording clip for Step4 review modal.
 
     This endpoint is used before splicing so users can verify recognized lyrics
@@ -3248,7 +3289,7 @@ async def segment_preview_upload(
     _cleanup_session_temp_dir(session_id)
 
     ext = os.path.splitext(recording.filename or "recording.webm")[1] or ".webm"
-    upload_name = f"segment_preview_upload_{int(time.time() * 1000)}{ext}"
+    upload_name = f"segment_preview_upload_{uuid.uuid4().hex}{ext}"
     upload_path = os.path.join(temp_dir, upload_name)
 
     try:
@@ -3336,6 +3377,7 @@ def _transcribe_clip_for_alignment(audio_path: str, language: str = "en") -> tup
         if "medium" not in _whisper_model_cache:
             _whisper_model_cache["medium"] = whisper.load_model("medium")
         model = _whisper_model_cache["medium"]
+        report_torch_inference("Whisper transcription", model.device)
         result = model.transcribe(audio_path, language=whisper_lang, word_timestamps=True)
         segments = result.get("segments", []) or []
         whisper_words = [
@@ -3354,7 +3396,11 @@ def _transcribe_clip_for_alignment(audio_path: str, language: str = "en") -> tup
 
 
 @app.post("/api/segment-generate/{session_id}")
-async def segment_generate(session_id: str, request: Request):
+async def segment_generate(session_id: str, request: Request, progress_id: str = ""):
+    return await _run_editor_inference(progress_id, _segment_generate, session_id, await request.json())
+
+
+def _segment_generate(session_id: str, body: dict):
     """Generate Ultrastar notes for a local time range from user-confirmed (hyphenated) lyrics.
 
     Request JSON:
@@ -3375,7 +3421,6 @@ async def segment_generate(session_id: str, request: Request):
     if not result:
         raise HTTPException(status_code=400, detail="No generation result — run generation first")
 
-    body = await request.json()
     try:
         start_ms = float(body["start_ms"])
         end_ms = float(body["end_ms"])
@@ -3415,7 +3460,7 @@ async def segment_generate(session_id: str, request: Request):
     os.makedirs(temp_dir, exist_ok=True)
     _cleanup_session_temp_dir(session_id)
 
-    clip_name = f"seg_gen_{int(time.time() * 1000)}_{int(start_ms)}_{int(end_ms)}.wav"
+    clip_name = f"seg_gen_{uuid.uuid4().hex}.wav"
     clip_path = os.path.join(temp_dir, clip_name)
 
     try:
@@ -3447,6 +3492,7 @@ async def segment_generate(session_id: str, request: Request):
         syllable_timings, _ = build_notes(clip_path, syllable_timings, pitch_data, language, MODELS_DIR,
                                           align_engine, tag="SEG_GEN")
 
+        report_inference("Writing notes")
         notes = []
         note_id = 0
         prev_line_index = None
@@ -3511,7 +3557,11 @@ async def segment_generate(session_id: str, request: Request):
 
 
 @app.post("/api/vibrato-suggest/{session_id}")
-async def vibrato_suggest(session_id: str, request: Request):
+async def vibrato_suggest(session_id: str, request: Request, progress_id: str = ""):
+    return await _run_editor_inference(progress_id, _vibrato_suggest, session_id, await request.json())
+
+
+def _vibrato_suggest(session_id: str, body: dict):
     """Suggest vibrato-style pitch subsegments for a selected note range.
 
     Request JSON:
@@ -3526,7 +3576,6 @@ async def vibrato_suggest(session_id: str, request: Request):
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
-    body = await request.json()
     try:
         start_ms = float(body["start_ms"])
         end_ms = float(body["end_ms"])
@@ -3555,7 +3604,7 @@ async def vibrato_suggest(session_id: str, request: Request):
     os.makedirs(temp_dir, exist_ok=True)
     _cleanup_session_temp_dir(session_id)
 
-    clip_name = f"vibrato_{int(time.time() * 1000)}_{int(start_ms)}_{int(end_ms)}.wav"
+    clip_name = f"vibrato_{uuid.uuid4().hex}.wav"
     clip_path = os.path.join(temp_dir, clip_name)
 
     try:
@@ -3572,6 +3621,7 @@ async def vibrato_suggest(session_id: str, request: Request):
         import numpy as np
 
         pitch_data = detect_pitches(clip_path)
+        report_inference("Analyzing pitch movement")
         clip_start_sec = start_ms / 1000.0
         clip_end_sec = end_ms / 1000.0
         clip_duration_sec = max(0.001, clip_end_sec - clip_start_sec)
@@ -3834,6 +3884,7 @@ async def transcribe_stream(session_id: str, language: str = "en", use_cleaned: 
 
         # Run the existing synchronous transcribe logic in a thread
         result_container = {}
+        progress = {"inference": None}
 
         def _run_transcribe():
             WHISPER_LANG_MAP = {
@@ -3849,6 +3900,7 @@ async def transcribe_stream(session_id: str, language: str = "en", use_cleaned: 
             try:
                 import whisperx
                 import torch
+                report_inference("Preparing audio for transcription")
                 log_step("WHISPERX", "Loading audio...")
                 audio = whisperx.load_audio(audio_path)
                 language2 = session.get("language2")
@@ -3912,6 +3964,7 @@ async def transcribe_stream(session_id: str, language: str = "en", use_cleaned: 
                 if model_name not in _whisper_model_cache:
                     _whisper_model_cache[model_name] = whisper.load_model(model_name)
                 model = _whisper_model_cache[model_name]
+                report_torch_inference(f"Whisper transcription ({model_name})", model.device)
                 log_step("WHISPER", "Running transcription...")
                 result = model.transcribe(audio_path, language=language, word_timestamps=True)
                 lines = []
@@ -3945,7 +3998,8 @@ async def transcribe_stream(session_id: str, language: str = "en", use_cleaned: 
             if "result" not in result_container and "error" not in result_container:
                 result_container["error"] = "Transcription ended without a result. Please retry once."
 
-        executor_future = loop.run_in_executor(None, _run_transcribe)
+        executor_future = loop.run_in_executor(
+            None, run_with_inference_progress, lambda device: progress.update(inference=device), _run_transcribe)
         yield _send("transcribing", "Transcribing vocals with Whisper…")
 
         start = loop.time()
@@ -3954,15 +4008,15 @@ async def transcribe_stream(session_id: str, language: str = "en", use_cleaned: 
                 yield _send("cancelled", "Transcription cancelled")
                 return
             elapsed = int(loop.time() - start)
-            yield _send("heartbeat", f"Transcribing… {elapsed}s elapsed")
-            await asyncio.sleep(5)
+            yield _send("heartbeat", f"Transcribing… {elapsed}s elapsed", **progress)
+            await asyncio.wait((executor_future,), timeout=1.0)
 
         await executor_future
 
         if "error" in result_container:
             yield _send("error", result_container["error"])
         else:
-            yield _send("done", "Transcription complete", **result_container["result"])
+            yield _send("done", "Transcription complete", **progress, **result_container["result"])
 
     return StreamingResponse(event_generator(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
@@ -4004,6 +4058,7 @@ def transcribe_audio(session_id: str, language: Optional[str] = Form("en"), mode
         
         
         # Load audio at WhisperX's expected sample rate
+        report_inference("Preparing audio for transcription")
         log_step("WHISPERX", "Loading audio...")
         audio = whisperx.load_audio(audio_path)
         
@@ -4122,7 +4177,7 @@ def transcribe_audio(session_id: str, language: Optional[str] = Form("en"), mode
         if model_name not in _whisper_model_cache:
             _whisper_model_cache[model_name] = whisper.load_model(model_name)
         model = _whisper_model_cache[model_name]
-        
+        report_torch_inference(f"Whisper transcription ({model_name})", model.device)
         log_step("WHISPER", "Running transcription...")
         result = model.transcribe(
             audio_path,
@@ -4743,18 +4798,19 @@ def generate_ultrastar_files(session_id: str):
             session["status"] = "cancelled"
             raise ServiceError("Generation cancelled", "Cancelled by user")
 
-    def report_step(step: str):
+    def report_step(step: str, stage: str):
         """The step the window shows (Step3Generate: tempo, pitch, align, notes, write), None percent while it can't count."""
-        session["generation_progress"] = {"step": step, "percent": None}
+        session["generation_progress"] = {"step": step, "percent": None, "inference": {"stage": stage, "device": "CPU"}}
 
-    def report_percent(step: str):
-        def report(done: int, total: int):   # under 100: more work follows the counted part
-            session["generation_progress"] = {"step": step, "percent": min(99, done * 100 // max(1, total))}
-        return report
+    def report_device(inference):
+        session["generation_progress"]["inference"] = inference
+
+    def report_percent(done: int, total: int):   # under 100: more work follows the counted part
+        session["generation_progress"]["percent"] = min(99, done * 100 // max(1, total))
 
     try:
         # Step 3a: BPM Detection
-        report_step("tempo")
+        report_step("tempo", "BPM detection")
         log_step("GENERATE", "Step 1/4: BPM detection")
         from services.bpm_detection import detect_bpm_and_phase, get_audio_duration, refine_bpm
         
@@ -4763,15 +4819,15 @@ def generate_ultrastar_files(session_id: str):
         audio_duration = get_audio_duration(vocal_path)
 
         # Step 3b: Pitch Detection
-        report_step("pitch")
+        report_step("pitch", "Preparing pitch detection")
         log_step("GENERATE", "Step 2/4: Pitch detection")
         check_cancelled()
         from services.pitch_detection import detect_pitches
         
-        pitch_data = detect_pitches(vocal_path)
+        pitch_data = run_with_inference_progress(report_device, detect_pitches, vocal_path)
         
         # Step 3c: Alignment
-        report_step("align")
+        report_step("align", "Preparing lyrics alignment")
         log_step("GENERATE", "Step 3/4: Syllable alignment")
         check_cancelled()
         whisper_words = session.get("whisper_words", [])
@@ -4781,13 +4837,14 @@ def generate_ultrastar_files(session_id: str):
         # Forced alignment of the user's lyrics, falling back to WhisperX matching, then energy.
         # See docs/architecture/pipeline.md and services/syllable_alignment.py.
         from services.syllable_alignment import align_syllables
-        syllable_timings, align_engine = align_syllables(
+        syllable_timings, align_engine = run_with_inference_progress(
+            report_device, align_syllables,
             vocal_path, lyrics, language,
             pitch_data=pitch_data,
             whisper_words=whisper_words,
             whisper_chars=whisper_chars,
             cache_dir=os.path.join(SESSIONS_DIR, session_id, "cache"),
-            on_progress=report_percent("align"),
+            on_progress=report_percent,
         )
         log_step("GENERATE", f"Alignment ({align_engine}, whisper={whisper_method}): {len(syllable_timings)} syllables")
 
@@ -4827,13 +4884,14 @@ def generate_ultrastar_files(session_id: str):
         # Melisma, GAME's notes, the final pitches and consonant trimming: the same steps as for a range
         # (segment_generate). See services/note_pipeline.py and docs/architecture/pipeline.md.
         from services.note_pipeline import build_notes
-        report_step("notes")
-        syllable_timings, notes_info = build_notes(vocal_path, syllable_timings, pitch_data, language, MODELS_DIR,
-                                                   align_engine, check_cancelled, on_progress=report_percent("notes"))
+        report_step("notes", "Preparing note timings")
+        syllable_timings, notes_info = run_with_inference_progress(
+            report_device, build_notes, vocal_path, syllable_timings, pitch_data, language, MODELS_DIR,
+            align_engine, check_cancelled, on_progress=report_percent)
         found = notes_info["game_found"]
         
         # Step 3d: Generate files
-        report_step("write")
+        report_step("write", "Writing chart files")
         log_step("GENERATE", "Step 4/4: Generating output files")
         check_cancelled()
         from services.ultrastar import generate_ultrastar, generate_processing_summary
@@ -5055,7 +5113,7 @@ async def generate_stream(session_id: str):
     async def event_stream():
         while thread.is_alive():
             status = session.get("status", "generating")
-            yield f"data: {json.dumps({'type': 'ping', 'status': status})}\n\n"
+            yield f"data: {json.dumps({'type': 'ping', 'status': status, 'progress': session.get('generation_progress')})}\n\n"
             await asyncio.sleep(5)
         if "error" in result_holder:
             yield f"data: {json.dumps({'type': 'error', 'message': result_holder['error']})}\n\n"

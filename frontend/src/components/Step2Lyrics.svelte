@@ -1,4 +1,5 @@
 <script>
+  import InferenceStatus from './InferenceStatus.svelte';
   /**
    * Step 2: the song's artist, title and language, and its lyrics from up to three sources (LRCLIB,
    * Whisper on the vocals, Whisper on the cleaned vocals) shown as tabs on two sides for comparing.
@@ -305,6 +306,7 @@
   let transcribeStatus = '';
   let transcribePhase = '';  // 'loading' | 'transcribing' | 'done' | 'error'
   let transcribeElapsed = 0;
+  let transcribeInference = null;
   let transcribeModalOpen = false;
   let whisperFallbackWarning = false;
   let transcribeAbortController = null;
@@ -331,12 +333,16 @@
     isTranscribing = true;
     setBusy(side, source, true);
     transcribePhase = 'transcribing';
+    transcribeInference = null;
     transcribeStatus = cleaned ? 'Transcribing cleaned vocals with Whisper…' : 'Transcribing vocals with Whisper…';
     transcribeModalOpen = true;
     transcribeAbortController = new AbortController();
     startTranscribeTicker();
     try {
-      const result = await transcribeAudio($sessionId, language, transcribeAbortController.signal, cleaned, transcribeModelPreset);
+      const result = await transcribeAudio($sessionId, language, transcribeAbortController.signal, cleaned,
+        transcribeModelPreset, (event) => {
+          if (event.inference !== undefined) transcribeInference = event.inference;
+        });
       stopTranscribeTicker();
       updateSource(side, source, {
         text: result.text, marks: [], dividers: [],
@@ -714,6 +720,7 @@
         {/if}
       </div>
       <p class="transcribe-modal-status">{transcribeStatus}</p>
+      <InferenceStatus inference={transcribeInference} />
       {#if transcribePhase === 'transcribing'}
         <div class="transcribe-elapsed">⏱ {transcribeElapsed}s elapsed</div>
         <div class="transcribe-hint">

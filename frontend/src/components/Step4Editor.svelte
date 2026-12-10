@@ -8,7 +8,8 @@
   import KaraokeVideoLineDialog from './KaraokeVideoLineDialog.svelte';
   import { sessionId, generationResult, editorState, errorMessage, lyricsData, currentStep, uploadData, recordingActive, storageManagerOpen, editorHelpOpen, editorFindOpen, editorLayoutOpen, hiddenEditorTools } from '../stores/appStore.js';
   import { exportMode, karaokePreviewPosition, saveEditorBeforeExport, waveformPeaksCache } from '../stores/appStore.js';
-  import { getEditorData, getAudioUrl, saveEditorState, generateCleanedAudio, suggestVibrato, getLiveWordsWindow, updateMetadata } from '../services/api.js';
+  import { getEditorData, getAudioUrl, saveEditorState, generateCleanedAudio, suggestVibrato, getLiveWordsWindow, updateMetadata, fetchWithInferenceProgress } from '../services/api.js';
+  import InferenceStatus from './InferenceStatus.svelte';
   import { SUPPORTED_LANGUAGES, languageHeader, parseLanguageHeader } from '../lib/languages';
   import { parseUltrastar, notesToUltrastar, singerNames, duetHeaderLines, DUET_HEADERS, cleanSyllable } from '../lib/ultrastar.js';
   import DuetModal from './DuetModal.svelte';
@@ -1019,6 +1020,8 @@
   let segRegenHyphenateLoading = false;
   let segRegenPreviewHyphenated = false;
   let segRegenGenerateLoading = false;
+  let segRegenInference = null;
+  let segRecInference = null;
   $: segRegenModalBlocking = segRegenPreviewLoading || segRegenHyphenateLoading || segRegenGenerateLoading;
   $: segRegenModalBlockingLabel = segRegenGenerateLoading
     ? 'Generating notes...'
@@ -1037,6 +1040,7 @@
   let vibratoAudioSource = 'vocals'; // 'vocals' | 'edited'
   let vibratoCurrentEditorSource = 'vocals';
   let vibratoLoading = false;
+  let vibratoInference = null;
   let vibratoError = '';
   let vibratoSegments = []; // [{ start_sec, end_sec, pitch }]
   let vibratoSensitivity = 'balanced'; // 'subtle' | 'balanced' | 'strict'
@@ -5358,6 +5362,7 @@
     const uiStats = logDisplayedPitchToolFramesForRange(note, startSec, endSec);
 
     vibratoLoading = true;
+    vibratoInference = null;
     vibratoError = '';
     vibratoSegments = [];
     try {
@@ -5366,7 +5371,7 @@
         end_ms: endMs,
         audio_source: getVibratoAudioSourceForApi(),
         ...getVibratoSensitivityParams(),
-      });
+      }, (device) => { vibratoInference = device; });
 
       const segments = Array.isArray(data?.segments)
         ? data.segments
@@ -5573,6 +5578,7 @@
     });
 
     segRegenGenerateLoading = true;
+    segRegenInference = null;
     try {
       // Always hyphenate before generation.
       if (!segRegenPreviewHyphenated) {
@@ -5581,7 +5587,7 @@
 
       const lyricsText = segRegenPreviewLines.join('\n');
 
-      const resp = await fetch(`${API_BASE}/segment-generate/${$sessionId}`, {
+      const resp = await fetchWithInferenceProgress(`${API_BASE}/segment-generate/${$sessionId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -5591,7 +5597,7 @@
           language: segRegenLanguage,
           audio_source: getSegRegenAudioSourceForApi(),
         }),
-      });
+      }, (device) => { segRegenInference = device; });
 
       console.log('[SegmentAI] Generate response', { status: resp.status, ok: resp.ok });
       const data = await resp.json().catch(() => ({}));
@@ -5764,12 +5770,13 @@
       sourceType: segRegenRange.sourceType,
     });
     segRegenPreviewLoading = true;
+    segRegenInference = null;
     segRegenPreviewError = '';
     segRegenPreviewLines = [];
     segRegenPreviewConfidence = null;
     segRegenPreviewHyphenated = false;
     try {
-      const resp = await fetch(`${API_BASE}/segment-preview/${$sessionId}`, {
+      const resp = await fetchWithInferenceProgress(`${API_BASE}/segment-preview/${$sessionId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -5780,7 +5787,7 @@
           audio_source: getSegRegenAudioSourceForApi(),
           source_type: segRegenRange.sourceType,
         }),
-      });
+      }, (device) => { segRegenInference = device; });
       console.log('[SegmentAI] Preview response', { status: resp.status, ok: resp.ok });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
@@ -8511,10 +8518,11 @@
       ? $lyricsData.language
       : 'auto';
 
+    segRecInference = null;
     try {
       let previewResp;
       if (segRecApplied) {
-        previewResp = await fetch(`${API_BASE}/segment-preview/${$sessionId}`, {
+        previewResp = await fetchWithInferenceProgress(`${API_BASE}/segment-preview/${$sessionId}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -8525,16 +8533,16 @@
             audio_source: 'edited',
             source_type: 'cleanup',
           }),
-        });
+        }, (device) => { segRecInference = device; });
       } else {
         const fd = new FormData();
         const ext = segRecBlob.type.includes('mp4') ? 'mp4' : segRecBlob.type.includes('ogg') ? 'ogg' : 'webm';
         fd.append('recording', segRecBlob, `segment_preview.${ext}`);
         fd.append('language', language);
-        previewResp = await fetch(`${API_BASE}/segment-preview-upload/${$sessionId}`, {
+        previewResp = await fetchWithInferenceProgress(`${API_BASE}/segment-preview-upload/${$sessionId}`, {
           method: 'POST',
           body: fd,
-        });
+        }, (device) => { segRecInference = device; });
       }
 
       const previewData = await previewResp.json().catch(() => ({}));
@@ -8553,6 +8561,7 @@
 
       if (lines.length > 0) {
         try {
+          segRecInference = { stage: 'Hyphenation', device: 'CPU' };
           const hyphenated = await hyphenateSegmentPreviewLines(lines, true);
           segRecLyricsLines = hyphenated;
           segRecLyricsHyphenated = true;
@@ -10043,6 +10052,7 @@
               <span class="loading-spinner"></span>
               <span>Recognizing and hyphenating lyrics...</span>
             </div>
+            <InferenceStatus inference={segRecInference} />
           {:else if segRecLyricsError}
             <div style="margin-top:6px;font-size:0.82rem;color:#ff9b9b;">{segRecLyricsError}</div>
           {:else if segRecLyricsLines.length > 0}
@@ -11230,7 +11240,10 @@
       <div class="seg-regen-global-blocker" aria-live="polite" aria-label={segRegenModalBlockingLabel}>
         <div class="loading-modal seg-regen-loading-modal">
           <span class="loading-spinner"></span>
-          <span class="loading-label">{segRegenModalBlockingLabel}</span>
+          <div>
+            <span class="loading-label">{segRegenModalBlockingLabel}</span>
+            <InferenceStatus inference={segRegenHyphenateLoading ? { stage: 'Hyphenation', device: 'CPU' } : segRegenInference} />
+          </div>
         </div>
       </div>
     {/if}
@@ -11370,6 +11383,7 @@
         <div class="seg-regen-preview">
           {#if vibratoLoading}
             <div class="seg-regen-preview-state">Analyzing pitch movement...</div>
+            <InferenceStatus inference={vibratoInference} />
           {:else if vibratoError}
             <div class="seg-regen-preview-error">{vibratoError}</div>
           {:else if vibratoSegments.length > 0}

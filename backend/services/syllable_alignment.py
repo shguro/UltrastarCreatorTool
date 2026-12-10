@@ -38,6 +38,8 @@ def align_syllables(
     Returns (timings, engine) with engine "ctc", "legacy" or "energy". `on_progress(done, total)` follows forced
     alignment; the fallbacks can't count.
     """
+    from services.inference import report_inference
+
     engine = engine or configured_engine()
 
     if engine == "ctc":
@@ -64,6 +66,7 @@ def align_syllables(
     if whisper_words:
         try:
             from services.alignment_whisper import align_whisper
+            report_inference("Matching Whisper timestamps")
             timings = align_whisper(lyrics, whisper_words, language,
                                     char_timestamps=whisper_chars or None, audio_path=audio_path)
             if timings:
@@ -72,5 +75,6 @@ def align_syllables(
             log_step("ALIGN", f"WhisperX matching failed: {error}")
 
     log_step("ALIGN", "Using energy-based alignment (fallback)")
+    report_inference("Energy-based alignment")
     from services.alignment import align_lyrics_to_audio
     return align_lyrics_to_audio(audio_path, lyrics, language), "energy"

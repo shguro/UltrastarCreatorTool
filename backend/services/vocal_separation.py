@@ -179,7 +179,7 @@ def separate_vocals(audio_path: str, output_dir: str, on_progress: Optional[Call
                 log_step("SEPARATE", "Running Demucs (this may take a few minutes)...")
                 _run_demucs_subprocess(cmd, on_progress)
 
-        torch_operation("SEPARATE", run)
+        torch_operation("SEPARATE", run, stage="Demucs vocal separation")
 
         # Demucs names its output folder after the input file's stem
         song_name = os.path.splitext(os.path.basename(demucs_input))[0]

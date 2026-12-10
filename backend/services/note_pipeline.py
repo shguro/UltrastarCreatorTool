@@ -25,10 +25,12 @@ def build_notes(vocal_path: str, syllable_timings: List[dict], pitch_data: dict,
     """The timings as notes (one entry per note, each with its frozen "pitch"; None for rap) and what was done:
     {"held_notes", "melisma_notes", "game_found", "trimmed"}."""
     from services import consonant_trim, game_notes, melisma, note_holds
+    from services.inference import report_inference
     from services.pitch_detection import freeze_pitches
     info = {"held_notes": 0, "melisma_notes": 0, "game_found": 0, "trimmed": False}
     if not syllable_timings:
         return syllable_timings, info
+    report_inference("Preparing note timings")
     loudness = None
     if align_engine == "ctc" and (note_holds.enabled() or consonant_trim.enabled()):
         from services.forced_alignment import frame_loudness
@@ -55,6 +57,7 @@ def build_notes(vocal_path: str, syllable_timings: List[dict], pitch_data: dict,
         log_step(tag, f"Notes (GAME) skipped: {type(e).__name__}: {e}")
 
     # The pitch is decided on the whole syllables before trimming (shorter notes made it slightly worse).
+    report_inference("Finalizing notes")
     syllable_timings = freeze_pitches(pitch_data, syllable_timings)
     if consonant_trim.enabled() and align_engine == "ctc":
         syllable_timings = consonant_trim.trim(syllable_timings, pitch_data, loudness)

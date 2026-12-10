@@ -11,7 +11,7 @@ const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 export const inTauriApp = isTauri;
 const BASE = isTauri ? 'http://localhost:8001/api' : '/api';
 
-async function request(method, path, body = null, isFormData = false, silent = false, signal = null, responseType = 'json') {
+async function request(method, path, body = null, isFormData = false, silent = false, signal = null, responseType = 'json', onInference = null) {
   const url = `${BASE}${path}`;
   const options = { method };
   if (signal) options.signal = signal;
@@ -26,7 +26,7 @@ async function request(method, path, body = null, isFormData = false, silent = f
   }
 
   if (!silent) console.log(`[API] ${method} ${url}`);
-  const response = await fetch(url, options);
+  const response = await (onInference ? fetchWithInferenceProgress(url, options, onInference) : fetch(url, options));
   
   if (!response.ok) {
     let errorDetail = '';
@@ -44,6 +44,32 @@ async function request(method, path, body = null, isFormData = false, silent = f
   const data = await response.json();
   if (!silent) console.log(`[API] ✅ ${method} ${url} →`, data);
   return data;
+}
+
+export async function fetchWithInferenceProgress(url, options, onInference) {
+  const progressId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+  const target = new URL(url, window.location.href);
+  target.searchParams.set('progress_id', progressId);
+  const polling = new AbortController();
+  let timer;
+
+  async function poll() {
+    try {
+      const { inference } = await request('GET', `/editor-inference/${progressId}`, null, false, true, polling.signal);
+      if (inference && !polling.signal.aborted) onInference(inference);
+    } catch (error) {
+      // The editor operation can still finish if progress polling fails.
+    }
+    if (!polling.signal.aborted) timer = setTimeout(poll, 400);
+  }
+
+  timer = setTimeout(poll, 100);
+  try {
+    return await fetch(target, options);
+  } finally {
+    clearTimeout(timer);
+    polling.abort();
+  }
 }
 
 // ─── Health ────────────────────────────────────
@@ -215,7 +241,7 @@ export function getAudioUrl(sessionId, type) {
 }
 
 // ─── Step 2: Lyrics ────────────────────────────
-export function transcribeAudio(sessionId, language = 'en', signal = null, useCleaned = false, modelPreset = 'balanced') {
+export function transcribeAudio(sessionId, language = 'en', signal = null, useCleaned = false, modelPreset = 'balanced', onProgress = null) {
   return new Promise((resolve, reject) => {
     let url = `${BASE}/transcribe-stream/${sessionId}?language=${encodeURIComponent(language)}`;
     if (useCleaned) url += '&use_cleaned=true';
@@ -231,6 +257,7 @@ export function transcribeAudio(sessionId, language = 'en', signal = null, useCl
       try {
         const data = JSON.parse(event.data);
         console.log('[API] transcribe SSE:', data);
+        onProgress?.(data);
         if (data.phase === 'done') {
           es.close();
           resolve(data);
@@ -456,8 +483,8 @@ export async function generateEmptyUltrastar(sessionId) {
   return request('POST', `/generate/empty/${sessionId}`);
 }
 
-export async function suggestVibrato(sessionId, payload) {
-  return request('POST', `/vibrato-suggest/${sessionId}`, payload);
+export async function suggestVibrato(sessionId, payload, onInference = null) {
+  return request('POST', `/vibrato-suggest/${sessionId}`, payload, false, false, null, 'json', onInference);
 }
 
 // ─── Storage Manager ───────────────────────────

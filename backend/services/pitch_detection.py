@@ -51,6 +51,9 @@ def detect_pitches_pyin(audio_path: str) -> dict:
     Returns:
         dict with keys: times, frequencies, confidences, midi_notes, sample_rate
     """
+    from services.inference import report_inference
+
+    report_inference("PYIN pitch detection")
     log_step("PITCH", "Loading audio for pitch detection (PYIN)")
     start_time = time.time()
 
@@ -122,7 +125,7 @@ def _fcpe_session():
     if "session" not in _fcpe_cache:
         from services.inference import onnx_session
         from services.model_mirror import fetch
-        _fcpe_cache["session"] = onnx_session(fetch(FCPE_MODEL))
+        _fcpe_cache["session"] = onnx_session(fetch(FCPE_MODEL), stage="FCPE pitch detection")
     return _fcpe_cache["session"]
 
 

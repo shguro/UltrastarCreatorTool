@@ -512,7 +512,7 @@ def _sung_session():
         from services.model_mirror import fetch
         path = fetch(SUNG_MODEL)
         log_step("CTC_ALIGN", f"Loading sung aligner (copy of {SUNG_MODEL_ID}) from {path}")
-        _model_cache["sung"] = onnx_session(path)
+        _model_cache["sung"] = onnx_session(path, stage="Sung alignment inference")
     return _model_cache["sung"]
 
 
@@ -600,6 +600,9 @@ def align_lyrics(audio_path: str, lyrics_text: str, pitch_data: Optional[dict] =
     (bias +40 ms) without fixing any misplaced notes. See eval/run_eval.py.
     """
     emissions = compute_emissions(audio_path, device=device, cache_dir=cache_dir, on_progress=on_progress)
+    from services.inference import report_inference
+
+    report_inference("Matching lyrics to the audio")
     results = align_lyrics_to_emissions(lyrics_text, emissions, pitch_data=pitch_data, snap_voice=snap_voice,
                                         loudness_db=frame_loudness(audio_path), language=language)
     low = sum(1 for r in results if r["low_confidence"])

@@ -1,4 +1,5 @@
 <script>
+  import InferenceStatus from './InferenceStatus.svelte';
   import { onMount } from 'svelte';
   import { sessionId, generationResult, currentStep, isProcessing, processingStatus, errorMessage, generationLog, generationShowPreview, generationModalOpen, generationUseCleaned } from '../stores/appStore.js';
   import { generateUltrastar, cancelGeneration, pollGenerate } from '../services/api.js';
@@ -129,6 +130,7 @@
         </li>
       {/each}
     </ol>
+    {#if $isProcessing}<InferenceStatus inference={progress.inference} />{/if}
   {/if}
 
   {#if logMessages.length > 0}

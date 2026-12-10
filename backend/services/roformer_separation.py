@@ -88,7 +88,7 @@ def istft(spec: np.ndarray) -> np.ndarray:
 
 def _session(model_path: str):
     from services.inference import onnx_session
-    return onnx_session(model_path, roformer=True)
+    return onnx_session(model_path, roformer=True, stage="RoFormer vocal separation")
 
 
 def run_chunk(session, left: np.ndarray, right: np.ndarray) -> tuple:
