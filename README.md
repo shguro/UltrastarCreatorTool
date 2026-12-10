@@ -7,6 +7,18 @@
 <p align="center"><b>Create UltraStar songs with the help of AI.</b><br>
 Upload a song or add a link to a song on YouTube, and create an UltraStar song with a little help from AI.</p>
 
+## About this fork
+
+This fork adds two things to the UltraStar chart editor: karaoke video export and faster audio processing.
+You can turn an edited chart into an MP4 with timed lyrics, pitch cues and your choice of audio mix, or use the
+automatic karaoke video workflow. See [Karaoke video export](docs/features/karaoke-video.md).
+
+On the [GPU acceleration branch](https://github.com/shguro/UltrastarCreatorTool/tree/feat/gpu-pipeline-fallback), Mel-Band RoFormer can use the GPU to separate vocals from the backing track. Pitch detection, lyric alignment
+and note recognition can also use GPU acceleration. These stages support NVIDIA CUDA and Windows DirectML
+on compatible AMD, Intel and NVIDIA GPUs, with a CPU fallback. See [Windows GPU setup](https://github.com/shguro/UltrastarCreatorTool/blob/feat/gpu-pipeline-fallback/docs/development/building/windows.md#nvidia-cuda-for-roformer).
+
+The website and release downloads below belong to the [upstream project](https://github.com/retotito/UltrastarCreatorTool).
+
 <p align="center">
   <a href="https://retotito.github.io/UltrastarCreatorTool/"><b>Website</b></a> ·
   <a href="https://retotito.github.io/UltrastarCreatorTool/#download"><b>Download</b></a> ·
