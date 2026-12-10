@@ -1,6 +1,6 @@
 # AI Pipeline
 
-> **Status:** Current · **Last updated:** 2026-12-04
+> **Status:** Current · **Last updated:** 2026-12-10
 
 How audio and lyrics become an UltraStar `.txt`, as implemented today. The planned change of the alignment stage is
 described in [plans/forced-alignment.md](../plans/forced-alignment.md).
@@ -31,13 +31,16 @@ reference songs pitch is the same (within a semitone 79.8 → 79.5 %), misplaced
 Roxanne, 14 → 24 %); on the duet Amada Mia 118–123 → 141 notes on Tune Studio's pitch, octave off 27–32 → 11.
 So it is a choice for hard songs (overlapping voices), not the default.
 
-RoFormer runs one CPU inference session at a time and releases it after each song. It uses up to sixteen CPU
-threads with ONNX Runtime's CPU arena and memory-pattern preallocation disabled to reduce peak memory.
+RoFormer runs one inference session at a time and releases it after each song. It tries CUDA or Windows DirectML (including AMD and Intel GPUs) when the installed ONNX Runtime exposes the provider. FCPE pitch, sung alignment and GAME use the same device selection. If acceleration fails to initialize or a chunk
+fails during inference, RoFormer continues on the CPU, retrying just the affected chunk. The CPU session uses up to
+sixteen threads with the CPU arena and memory-pattern preallocation disabled to reduce peak memory.
+Chunks that start entirely in the trailing reflection are skipped. The model input and crossfades for every chunk
+that contributes to the stems use the same 8 s window and 6 s step on both devices.
 The app reads native 44.1 kHz WAVs directly as float32, reflects the edges per chunk, and writes the two WAV stems
 in blocks. On Windows, an allocation failure reports physical memory and the remaining commit available to the process.
 
 ### 2. Transcription (lyric suggestion)
-`main.py` `transcribe_stream`: WhisperX (faster-whisper, CPU, int8, batch size 4) with the model from the UI preset:
+`main.py` `transcribe_stream`: WhisperX (faster-whisper, NVIDIA CUDA float16 when PyTorch and CTranslate2 support CUDA, otherwise CPU int8, batch size 4) with the model from the UI preset:
 `fast` = small, `balanced` = medium, otherwise large-v3. WhisperX defaults apply: pyannote voice activity
 detection, beam size 5, `condition_on_previous_text=False`.
 
@@ -63,7 +66,8 @@ on the Italian lines, which English rules left whole ("cose": silent final "e").
 
 ### 3. BPM detection
 `services/bpm_detection.py`: essentia when installed, otherwise librosa; octave correction; beat phase from the
-original mix. After alignment, `refine_bpm` adjusts the BPM to fit the syllable onsets.
+original mix. Generation shares one librosa decode between tempo and beat phase and uses one default tempo pass.
+After alignment, `refine_bpm` adjusts the BPM to fit the syllable onsets.
 
 ### 4. Pitch detection
 `services/pitch_detection.py` `detect_pitches`: **FCPE** (neural pitch estimator for singing, ONNX, MIT, pinned)
@@ -211,3 +215,5 @@ If a reference `.txt` is stored for the song, the result is compared to it autom
 | Segment preview | `segment-preview` | Whisper on a clip, text only |
 | Segment regenerate | `segment-generate` | Pitch + alignment + melisma on a clip (Whisper only if forced alignment falls back), see [segment-regenerate.md](../features/segment-regenerate.md) |
 | Analyze 5s | Step 4 | Pitch + local Whisper, see [vocal-tracing-strategy.md](../features/vocal-tracing-strategy.md) |
+
+Demucs and WhisperX word alignment use PyTorch GPU inference where available, including compatible ROCm builds. GPU errors retry the operation on CPU. BPM and PYIN use CPU libraries. Set `ULTRASTAR_DEVICE=cpu` to force CPU for these accelerated paths.

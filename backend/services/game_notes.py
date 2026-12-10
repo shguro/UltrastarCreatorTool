@@ -143,9 +143,8 @@ def apply(models_dir: str, vocal_path: str, syllable_timings: list, language: st
 
 def _load(folder: str) -> dict:
     if folder not in _sessions:
-        import onnxruntime as ort
-        _sessions[folder] = {name: ort.InferenceSession(os.path.join(folder, f"{name}.onnx"),
-                                                         providers=["CPUExecutionProvider"])
+        from services.inference import onnx_session
+        _sessions[folder] = {name: onnx_session(os.path.join(folder, f"{name}.onnx"))
                              for name in ("encoder", "segmenter", "estimator", "dur2bd", "bd2dur")}
     return _sessions[folder]
 

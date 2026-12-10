@@ -120,9 +120,9 @@ def download_fcpe_model() -> None:
 
 def _fcpe_session():
     if "session" not in _fcpe_cache:
-        import onnxruntime
+        from services.inference import onnx_session
         from services.model_mirror import fetch
-        _fcpe_cache["session"] = onnxruntime.InferenceSession(fetch(FCPE_MODEL), providers=["CPUExecutionProvider"])
+        _fcpe_cache["session"] = onnx_session(fetch(FCPE_MODEL))
     return _fcpe_cache["session"]
 
 

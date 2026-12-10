@@ -508,11 +508,11 @@ def _cache_key(audio_path: str, revision: str) -> str:
 
 def _sung_session():
     if "sung" not in _model_cache:
-        import onnxruntime
+        from services.inference import onnx_session
         from services.model_mirror import fetch
         path = fetch(SUNG_MODEL)
         log_step("CTC_ALIGN", f"Loading sung aligner (copy of {SUNG_MODEL_ID}) from {path}")
-        _model_cache["sung"] = onnxruntime.InferenceSession(path, providers=["CPUExecutionProvider"])
+        _model_cache["sung"] = onnx_session(path)
     return _model_cache["sung"]
 
 

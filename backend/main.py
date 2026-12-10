@@ -142,7 +142,7 @@ sessions: dict = {}
 
 # Shared model cache keyed by model name — prevents loading the same weights multiple times.
 # Used by segment preview, main transcription, and upload preview.
-_whisperx_model_cache: dict = {}  # model_name -> whisperx model
+from services.inference import align_with_whisperx, transcribe_with_whisperx
 _whisper_model_cache: dict = {}   # model_name -> whisper model
 
 
@@ -308,13 +308,8 @@ def _transcribe_preview_clip(audio_path: str, language: str = "en") -> tuple[lis
     try:
         import whisperx
 
-        _model_name = "medium"
-        if _model_name not in _whisperx_model_cache:
-            log_step("SEGMENT_PREVIEW", f"Loading WhisperX {_model_name} model (first call — cached for reuse)")
-            _whisperx_model_cache[_model_name] = whisperx.load_model(_model_name, "cpu", compute_type="int8")
-        model = _whisperx_model_cache[_model_name]
         audio = whisperx.load_audio(audio_path)
-        result = model.transcribe(audio, batch_size=4, language=whisper_lang)
+        result = transcribe_with_whisperx("medium", lambda model: model.transcribe(audio, batch_size=4, language=whisper_lang))
         segments = result.get("segments", []) or []
 
         lines = [str(seg.get("text", "")).strip() for seg in segments if str(seg.get("text", "")).strip()]
@@ -2777,8 +2772,8 @@ async def extract_vocals(session_id: str):
 async def extract_vocals_stream(session_id: str, engine: str = "demucs"):
     """SSE stream for vocal extraction — emits phase messages and elapsed-time heartbeats.
 
-    engine: "demucs" (default) or "roformer" (Mel-Band RoFormer: better where voices overlap, ~10 min on the
-    CPU; its model is downloaded on first use, services/roformer_separation.py)."""
+    engine: "demucs" (default) or "roformer" (Mel-Band RoFormer, with CUDA when available).
+    RoFormer downloads its model on first use."""
     session = sessions.get(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -2929,7 +2924,7 @@ async def _roformer_extraction(session: dict, session_id: str, send):
     state["percent"] = 0
     session["status"] = "extracting_vocals"
     output_dir = os.path.join(UPLOAD_DIR, session_id)
-    yield send("separating", "Separating vocals with Mel-Band RoFormer — about 2–3× the song's length…")
+    yield send("separating", "Separating vocals with Mel-Band RoFormer…")
     future = loop.run_in_executor(None, lambda: rs.separate_vocals(
         session["original_audio"], output_dir, MODELS_DIR, lambda p: state.update(percent=p), cancelled))
     async for event in wait(future, "separating", ""):
@@ -3295,23 +3290,12 @@ def _transcribe_clip_for_alignment(audio_path: str, language: str = "en") -> tup
     try:
         import whisperx
 
-        device = "cpu"
-        compute_type = "int8"
-        if "medium" not in _whisperx_model_cache:
-            _whisperx_model_cache["medium"] = whisperx.load_model("medium", device, compute_type=compute_type)
-        model = _whisperx_model_cache["medium"]
         audio = whisperx.load_audio(audio_path)
-        result = model.transcribe(audio, batch_size=4, language=whisper_lang)
+        result = transcribe_with_whisperx("medium", lambda model: model.transcribe(audio, batch_size=4, language=whisper_lang))
         segments = result.get("segments", []) or []
 
         try:
-            align_model, align_metadata = whisperx.load_align_model(
-                language_code=result.get("language", whisper_lang or "en"),
-                device=device,
-            )
-            aligned = whisperx.align(
-                segments, align_model, align_metadata, audio, device, return_char_alignments=True
-            )
+            aligned = align_with_whisperx(result.get("language", whisper_lang or "en"), segments, audio)
             whisper_words = [
                 {
                     "word": w.get("word", "").strip(),
@@ -3865,13 +3849,6 @@ async def transcribe_stream(session_id: str, language: str = "en", use_cleaned: 
             try:
                 import whisperx
                 import torch
-                device = "cpu"
-                compute_type = "int8"
-                log_step("WHISPERX", f"Loading WhisperX model '{model_name}' (device={device})...")
-                if model_name not in _whisperx_model_cache:
-                    log_step("WHISPERX", f"Loading WhisperX model '{model_name}' (caching for reuse)")
-                    _whisperx_model_cache[model_name] = whisperx.load_model(model_name, device, compute_type=compute_type)
-                model = _whisperx_model_cache[model_name]
                 log_step("WHISPERX", "Loading audio...")
                 audio = whisperx.load_audio(audio_path)
                 language2 = session.get("language2")
@@ -3879,14 +3856,14 @@ async def transcribe_stream(session_id: str, language: str = "en", use_cleaned: 
                     # Two languages: each passage in its own, else Whisper translates the second one
                     from services.bilingual_transcription import transcribe_two_languages
                     log_step("WHISPERX", f"Running transcription in {language} and {language2}...")
-                    transcribe_result = transcribe_two_languages(model, audio, language, language2, batch_size=4)
+                    transcribe_result = transcribe_with_whisperx(model_name, lambda model: transcribe_two_languages(model, audio, language, language2, batch_size=4))
                     sung = {}
                     for seg in transcribe_result["segments"]:
                         sung[seg["language"]] = sung.get(seg["language"], 0) + 1
                     log_step("WHISPERX", "Passages per language: " + ", ".join(f"{k} {v}" for k, v in sung.items()))
                 else:
                     log_step("WHISPERX", "Running transcription...")
-                    transcribe_result = model.transcribe(audio, batch_size=4, language=language if language else None)
+                    transcribe_result = transcribe_with_whisperx(model_name, lambda model: model.transcribe(audio, batch_size=4, language=language if language else None))
                 segments = transcribe_result.get("segments", [])
                 lines = [s["text"].strip() for s in segments if s.get("text", "").strip()]
                 all_words = []
@@ -3897,8 +3874,7 @@ async def transcribe_stream(session_id: str, language: str = "en", use_cleaned: 
                     by_language.setdefault(seg.get("language") or transcribe_result.get("language", language or "en"), []).append(seg)
                 for code, code_segments in by_language.items():
                     try:
-                        align_model, align_metadata = whisperx.load_align_model(language_code=code, device=device)
-                        aligned = whisperx.align(code_segments, align_model, align_metadata, audio, device, return_char_alignments=True)
+                        aligned = align_with_whisperx(code, code_segments, audio)
                         for w in aligned.get("word_segments", []):
                             all_words.append({"word": w.get("word","").strip(), "start": round(w.get("start",0),4), "end": round(w.get("end",0),4), "score": round(w.get("score",0),4)})
                         for seg in aligned.get("segments", []):
@@ -4026,12 +4002,6 @@ def transcribe_audio(session_id: str, language: Optional[str] = Form("en"), mode
         import whisperx
         import torch
         
-        device = "cpu"  # MPS has limited WhisperX support
-        compute_type = "int8"  # Efficient for CPU
-        log_step("WHISPERX", f"Loading WhisperX model '{model_name}' (device={device})...")
-        if model_name not in _whisperx_model_cache:
-            _whisperx_model_cache[model_name] = whisperx.load_model(model_name, device, compute_type=compute_type)
-        model = _whisperx_model_cache[model_name]
         
         # Load audio at WhisperX's expected sample rate
         log_step("WHISPERX", "Loading audio...")
@@ -4039,25 +4009,12 @@ def transcribe_audio(session_id: str, language: Optional[str] = Form("en"), mode
         
         # Step 1: Initial transcription (same quality as vanilla Whisper)
         log_step("WHISPERX", "Running transcription...")
-        result = model.transcribe(audio, batch_size=4, language=language)
+        result = transcribe_with_whisperx(model_name, lambda model: model.transcribe(audio, batch_size=4, language=language))
         language = language or result.get("language") or "en"
         
         # Step 2: Forced alignment with wav2vec2 for precise word boundaries
         log_step("WHISPERX", "Running forced alignment (wav2vec2)...")
-        align_model, align_metadata = whisperx.load_align_model(
-            language_code=language, device=device
-        )
-        result = whisperx.align(
-            result["segments"],
-            align_model,
-            align_metadata,
-            audio,
-            device,
-            return_char_alignments=True,  # character-level for syllable distribution
-        )
-        
-        # Free alignment model to save memory
-        del align_model
+        result = align_with_whisperx(language, result["segments"], audio)
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         
@@ -4686,13 +4643,12 @@ def generate_lyrics_only(session_id: str):
     generation_start = time.time()
 
     try:
-        from services.bpm_detection import detect_bpm, get_audio_duration, detect_beat_phase
+        from services.bpm_detection import detect_bpm_and_phase, get_audio_duration
         from services.ultrastar import generate_lyrics_only_txt
 
         log_step("GENERATE", "Lyrics-only mode: detecting BPM and duration")
-        bpm = detect_bpm(vocal_path, original_audio_path=original_path)
+        bpm, beat_phase_sec = detect_bpm_and_phase(vocal_path, original_audio_path=original_path)
         audio_duration = get_audio_duration(vocal_path)
-        beat_phase_sec = detect_beat_phase(original_path or vocal_path, bpm)
         from services.bpm_detection import chart_bpm
         bpm = chart_bpm(bpm)   # a fine grid (~600)
 
@@ -4800,15 +4756,12 @@ def generate_ultrastar_files(session_id: str):
         # Step 3a: BPM Detection
         report_step("tempo")
         log_step("GENERATE", "Step 1/4: BPM detection")
-        from services.bpm_detection import detect_bpm, get_audio_duration, refine_bpm, detect_beat_phase
+        from services.bpm_detection import detect_bpm_and_phase, get_audio_duration, refine_bpm
         
         original_path = session.get("original_audio")
-        bpm = detect_bpm(vocal_path, original_audio_path=original_path)
+        bpm, beat_phase_sec = detect_bpm_and_phase(vocal_path, original_audio_path=original_path)
         audio_duration = get_audio_duration(vocal_path)
-        
-        # Detect beat phase (where musical beats actually fall in the audio)
-        beat_phase_sec = detect_beat_phase(original_path or vocal_path, bpm)
-        
+
         # Step 3b: Pitch Detection
         report_step("pitch")
         log_step("GENERATE", "Step 2/4: Pitch detection")

@@ -94,15 +94,6 @@ def _detect_bpm_librosa(y, sr) -> list[float]:
     except Exception:
         pass
     
-    # Method 2: beat_track with start_bpm=120
-    try:
-        tempo2, _ = librosa.beat.beat_track(y=y, sr=sr, start_bpm=120)
-        bpm2 = _to_float(tempo2)
-        if abs(bpm2 - candidates[0][1]) > 2:  # only add if different
-            candidates.append(("librosa-start120", bpm2))
-    except Exception:
-        pass
-    
     return candidates
 
 
@@ -114,12 +105,22 @@ def detect_bpm(audio_path: str, original_audio_path: str = None) -> float:
     
     Returns Ultrastar BPM (detected BPM × 2 for precision).
     """
-    # Prefer original mix for beat detection (has drums/bass)
     detect_path = original_audio_path or audio_path
-    source = "original mix" if original_audio_path else "vocals"
-    log_step("BPM", f"Loading audio ({source}): {detect_path}")
-    
+    log_step("BPM", f"Loading audio: {detect_path}")
     y, sr = librosa.load(detect_path, sr=22050)
+    return _detect_bpm(detect_path, y, sr)
+
+
+def detect_bpm_and_phase(audio_path: str, original_audio_path: str = None) -> tuple[float, float]:
+    """Detect the BPM and beat phase from a single decode of the mix (or vocals)."""
+    detect_path = original_audio_path or audio_path
+    log_step("BPM", f"Loading audio: {detect_path}")
+    y, sr = librosa.load(detect_path, sr=22050)
+    bpm = _detect_bpm(detect_path, y, sr)
+    return bpm, _detect_beat_phase(y, sr, bpm)
+
+
+def _detect_bpm(detect_path: str, y, sr: int) -> float:
     y_trimmed, _ = librosa.effects.trim(y, top_db=20)
     log_step("BPM", f"Audio loaded: {len(y_trimmed)/sr:.1f}s at {sr}Hz")
     
@@ -134,6 +135,7 @@ def detect_bpm(audio_path: str, original_audio_path: str = None) -> float:
     librosa_cands = _detect_bpm_librosa(y_trimmed, sr)
     all_candidates.extend(librosa_cands)
     
+    all_candidates = [(method, bpm) for method, bpm in all_candidates if np.isfinite(bpm) and bpm > 0]
     if not all_candidates:
         log_step("BPM", "WARNING: No BPM detected, defaulting to 120")
         return 240.0  # 120 × 2
@@ -181,11 +183,14 @@ def detect_beat_phase(audio_path: str, ultrastar_bpm: float) -> float:
         Phase offset in seconds (0 <= phase < beat_period).
         The musical beat grid is: phase, phase + period, phase + 2*period, ...
     """
+    y, sr = librosa.load(audio_path, sr=22050)
+    return _detect_beat_phase(y, sr, ultrastar_bpm)
+
+
+def _detect_beat_phase(y, sr: int, ultrastar_bpm: float) -> float:
     musical_bpm = ultrastar_bpm / 2.0
     beat_period = 60.0 / musical_bpm  # seconds per musical beat
-    
-    y, sr = librosa.load(audio_path, sr=22050)
-    
+
     # Use librosa beat tracker with BPM hint
     tempo, beat_frames = librosa.beat.beat_track(y=y, sr=sr, bpm=musical_bpm)
     beat_times = librosa.frames_to_time(beat_frames, sr=sr)

@@ -80,11 +80,12 @@ def _run_demucs_subprocess(cmd: list, on_progress: Optional[Callable[[int], None
         raise RuntimeError(f"Demucs failed: {tail}")
 
 
-def _run_demucs_in_process(audio_path: str, temp_dir: str, on_progress: Optional[Callable[[int], None]] = None) -> None:
+def _run_demucs_in_process(audio_path: str, temp_dir: str, device: str, on_progress: Optional[Callable[[int], None]] = None) -> None:
     """Call demucs in-process (required for PyInstaller frozen builds where
     sys.executable is the sidecar binary, not a real Python interpreter)."""
     from demucs.separate import main as demucs_main
     args = [
+        "-d", device,
         "--two-stems", "vocals",
         "-o", temp_dir,
         "--mp3",
@@ -157,24 +158,29 @@ def separate_vocals(audio_path: str, output_dir: str, on_progress: Optional[Call
         # needing FFmpeg shared libraries (which aren't bundled in the frozen app).
         demucs_input = _ensure_wav(audio_path, temp_dir)
 
-        if getattr(sys, 'frozen', False):
-            # In a PyInstaller frozen binary sys.executable is the sidecar itself.
-            # Spawning it with "-m demucs" would try to restart the server and fail
-            # with "address already in use".  Call demucs in-process instead.
-            log_step("SEPARATE", "Running Demucs in-process (frozen build)...")
-            _run_demucs_in_process(demucs_input, temp_dir, on_progress)
-        else:
-            # Dev mode: run as subprocess so heavy torch work is isolated.
-            cmd = [
-                sys.executable, "-m", "demucs",
-                "--two-stems", "vocals",
-                "-o", temp_dir,
-                "--mp3",
-                demucs_input,
-            ]
-            log_step("SEPARATE", "Running Demucs (this may take a few minutes)...")
-            _run_demucs_subprocess(cmd, on_progress)
-        
+        from services.inference import torch_operation
+
+        def run(device):
+            if getattr(sys, 'frozen', False):
+                # In a PyInstaller frozen binary sys.executable is the sidecar itself.
+                # Spawning it with "-m demucs" would try to restart the server and fail
+                # with "address already in use".  Call demucs in-process instead.
+                log_step("SEPARATE", "Running Demucs in-process (frozen build)...")
+                _run_demucs_in_process(demucs_input, temp_dir, device, on_progress)
+            else:
+                # Dev mode: run as subprocess so heavy torch work is isolated.
+                cmd = [
+                    sys.executable, "-m", "demucs", "-d", device,
+                    "--two-stems", "vocals",
+                    "-o", temp_dir,
+                    "--mp3",
+                    demucs_input,
+                ]
+                log_step("SEPARATE", "Running Demucs (this may take a few minutes)...")
+                _run_demucs_subprocess(cmd, on_progress)
+
+        torch_operation("SEPARATE", run)
+
         # Demucs names its output folder after the input file's stem
         song_name = os.path.splitext(os.path.basename(demucs_input))[0]
         

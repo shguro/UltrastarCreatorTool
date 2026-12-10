@@ -1,6 +1,9 @@
 """Mel-Band RoFormer separation: the spectrogram round trip, the chunk stitching, the model download, cancelling."""
 
 import hashlib
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -24,6 +27,52 @@ def test_model_input_preserves_stereo_channels_and_float32():
     channels = np.random.default_rng(42).standard_normal((2, rs.CHUNK)).astype(np.float32)
     result = rs.run_chunk(EchoSession(), *channels)
     np.testing.assert_allclose(result, channels, atol=1e-5)
+
+
+def fake_runtime(monkeypatch, cuda_session, cpu_session):
+    def load(model_path, sess_options, providers):
+        return cpu_session if providers == ["CPUExecutionProvider"] else cuda_session()
+
+    ort = SimpleNamespace(
+        get_available_providers=lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"],
+        preload_dlls=Mock(),
+        SessionOptions=Mock,
+        InferenceSession=Mock(side_effect=load),
+    )
+    monkeypatch.setitem(sys.modules, "onnxruntime", ort)
+    monkeypatch.delenv("ULTRASTAR_ROFORMER_DEVICE", raising=False)
+    return ort
+
+
+def test_cuda_error_retries_only_the_failing_chunk_on_cpu(monkeypatch):
+    cuda = Mock()
+    cuda.get_providers.return_value = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    cuda.run.side_effect = ["first chunk", RuntimeError("GPU allocation failed")]
+    cpu = Mock()
+    ort = fake_runtime(monkeypatch, lambda: cuda, cpu)
+    session = rs._session("model")
+
+    assert session.run(["stems_spec"], {"mix_spec": "first"}) == "first chunk"
+    session.run(["stems_spec"], {"mix_spec": "second"})
+    session.run(["stems_spec"], {"mix_spec": "third"})
+
+    cuda.disable_fallback.assert_called_once()
+    assert cuda.run.call_count == 2
+    assert [call.args[1] for call in cpu.run.call_args_list] == [{"mix_spec": "second"}, {"mix_spec": "third"}]
+    assert ort.InferenceSession.call_count == 2
+    assert ort.InferenceSession.call_args_list[0].kwargs["sess_options"].enable_mem_pattern is True
+    assert ort.InferenceSession.call_args_list[1].kwargs["sess_options"].enable_mem_pattern is False
+
+
+@pytest.mark.parametrize("cuda_disabled", [False, True])
+def test_uses_cpu_when_cuda_fails_to_load_or_is_disabled(monkeypatch, cuda_disabled):
+    cuda = Mock(side_effect=RuntimeError("GPU unavailable"))
+    cpu = object()
+    fake_runtime(monkeypatch, cuda, cpu)
+    if cuda_disabled:
+        monkeypatch.setenv("ULTRASTAR_ROFORMER_DEVICE", "cpu")
+    assert rs._session("model") is cpu
+    assert cuda.call_count == (0 if cuda_disabled else 1)
 
 
 def test_chunks_are_stitched_back_seamlessly(monkeypatch):
@@ -101,11 +150,29 @@ def test_inference_chunks_match_whole_track_reflect_padding(monkeypatch):
     monkeypatch.setattr(rs, "run_chunk", echo)
     rs._separate_chunks(None, song, song, None, None)
     padded = np.pad(song, rs.CHUNK - rs.STEP, mode="reflect")
-    starts = range(0, len(padded), rs.STEP)
+    starts = range(0, len(song) + rs.CHUNK - rs.STEP, rs.STEP)
     assert len(observed) == len(starts)
     for chunk, start in zip(observed, starts):
         expected = padded[start:start + rs.CHUNK]
         np.testing.assert_array_equal(chunk, np.pad(expected, (0, rs.CHUNK - len(expected))))
+
+
+def test_skips_inference_for_chunks_that_only_cover_reflected_padding(monkeypatch):
+    calls = []
+
+    def echo(session, left, right):
+        calls.append(len(left))
+        return left, right
+
+    monkeypatch.setattr(rs, "run_chunk", echo)
+    # The third chunk starts in trailing padding, 0.5 s after the crop ends.
+    song = np.random.default_rng(42).standard_normal(int(9.5 * rs.SAMPLE_RATE), dtype=np.float32)
+    progress = []
+    left, right = rs._separate_chunks(None, song, song, progress.append, None)
+    assert calls == [rs.CHUNK, rs.CHUNK]
+    assert progress == [50, 100]
+    np.testing.assert_allclose(left, song, atol=1e-6)
+    np.testing.assert_allclose(right, song, atol=1e-6)
 
 
 class TestDownload:

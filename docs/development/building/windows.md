@@ -1,6 +1,6 @@
 # Windows Build & Debug
 
-> **Status:** Current · **Last updated:** 2026-10-25
+> **Status:** Current · **Last updated:** 2026-12-10
 
 ## Prerequisites
 
@@ -33,6 +33,23 @@ pip install whisperx demucs
 cd frontend
 npm install
 ```
+
+---
+
+## NVIDIA CUDA for RoFormer
+
+For a local Python backend on an NVIDIA GPU, install the CUDA variant of ONNX Runtime after the other AI
+dependencies. The variants share the `onnxruntime` import. New Windows release builds bundle DirectML for ONNX models on compatible AMD, Intel and NVIDIA GPUs. For the same setup locally, replace the CPU wheel with `onnxruntime-directml==1.24.4` after installing WhisperX.
+
+```powershell
+python -m pip uninstall -y onnxruntime onnxruntime-directml
+python -m pip install "onnxruntime-gpu[cuda,cudnn]==1.24.4"
+```
+
+Run the backend from that environment. RoFormer tries CUDA automatically and reports the selected device in the
+backend log. The CUDA wheel needs a driver compatible with CUDA 12.8 and several gigabytes of free GPU memory.
+For a CPU run in that environment, set `$env:ULTRASTAR_ROFORMER_DEVICE = 'cpu'` before launching the backend.
+See the [ONNX Runtime CUDA requirements](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html).
 
 ---
 

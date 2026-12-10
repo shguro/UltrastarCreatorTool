@@ -90,6 +90,11 @@ jobs:
           $PY -m pip install --upgrade pip
           $PY -m pip install -c constraints.txt ${{ matrix.torch }}
           $PY -m pip install -c constraints.txt -r backend/requirements.txt -r backend/requirements-ai.txt "${{ matrix.onnx }}" ${{ matrix.asr }} imageio-ffmpeg
+          # faster-whisper installs the CPU wheel. Replace it last (both expose onnxruntime).
+          if [ "${{ matrix.platform }}" = windows ]; then
+            $PY -m pip uninstall -y onnxruntime
+            $PY -m pip install --no-deps onnxruntime-directml==1.24.4
+          fi
           # Macs: no wheel may need a newer macOS than the target
           if [ -n "$PIP_MACOS_VERSION" ]; then
             $PY .ci/check_wheel_macos.py .venv "$PIP_MACOS_VERSION"

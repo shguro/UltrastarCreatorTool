@@ -114,7 +114,7 @@ export async function extractVocals(sessionId, signal = null) {
  * phases: 'loading' | 'separating' | 'heartbeat' | 'done' | 'error' | 'cancelled'
  * Returns a cleanup function that closes the stream.
  */
-/** engine: 'demucs' (default) or 'roformer' (better where voices overlap, slow; downloads its model once). */
+/** engine: 'demucs' (default) or 'roformer' (better where voices overlap, supports CUDA). */
 export function streamExtractVocals(sessionId, onEvent, engine = 'demucs') {
   const es = new EventSource(`${BASE}/extract-vocals-stream/${sessionId}?engine=${encodeURIComponent(engine)}`);
   es.onmessage = (e) => {

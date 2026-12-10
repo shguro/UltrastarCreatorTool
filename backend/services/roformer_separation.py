@@ -87,14 +87,8 @@ def istft(spec: np.ndarray) -> np.ndarray:
 
 
 def _session(model_path: str):
-    import onnxruntime as ort
-
-    options = ort.SessionOptions()
-    # Avoid keeping large arena blocks or reserving a contiguous memory pattern for these chunks.
-    options.enable_cpu_mem_arena = False
-    options.enable_mem_pattern = False
-    options.intra_op_num_threads = min(16, os.cpu_count() or 1)
-    return ort.InferenceSession(model_path, sess_options=options, providers=["CPUExecutionProvider"])
+    from services.inference import onnx_session
+    return onnx_session(model_path, roformer=True)
 
 
 def run_chunk(session, left: np.ndarray, right: np.ndarray) -> tuple:
@@ -147,7 +141,8 @@ def _separate_chunks(session, left, right, on_progress, cancelled):
     total = length + 2 * offset
     result = np.zeros((2, total), np.float32)
     weight = np.zeros(total, np.float32)
-    starts = list(range(0, total, STEP))
+    # A chunk starting in the trailing reflection cannot contribute to the output.
+    starts = range(0, offset + length, STEP)
     for k, start in enumerate(starts):
         if cancelled and cancelled():
             raise Cancelled()

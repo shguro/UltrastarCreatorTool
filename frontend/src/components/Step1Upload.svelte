@@ -416,8 +416,8 @@
             {$isProcessing ? '⏳ Extracting…' : '⚡ Extract from Mix (Demucs)'}
           </button>
           <button class="btn btn-extract btn-extract-slow" on:click={() => handleExtractVocals('roformer')} disabled={$isProcessing}
-                  title="Mel-Band RoFormer: cleaner where voices overlap (duets, backing vocals). About 10 minutes per song; downloads its model (464 MB) the first time.">
-            ✨ Better separation (slow, ~10 min)
+                  title="Mel-Band RoFormer: cleaner where voices overlap. Uses GPU acceleration when available. Downloads its model (464 MB) the first time.">
+            ✨ Better separation (RoFormer)
           </button>
         {/if}
       {/if}
@@ -484,7 +484,7 @@
         <div class="extract-hint">
           {#if extractEngine === 'roformer'}
             Mel-Band RoFormer separates vocals from the full mix, cleaner where voices overlap.<br>
-            It takes about <strong>2–3× the song's length</strong> (≈ 10 minutes).
+            It uses GPU acceleration when available. On CPU, allow about <strong>2–3× the song's length</strong>.
           {:else}
             Demucs AI separates vocals from the full mix.<br>
             Typical songs take <strong>1–5 minutes</strong>.
