@@ -16,6 +16,41 @@ def syllable(text, start, end, line=0):
     return {"syllable": text, "start": start, "end": end, "line_index": line}
 
 
+def test_bundle_reuses_the_encoded_picture_only_for_equal_durations(tmp_path, monkeypatch):
+    from pathlib import Path
+    from zipfile import ZipFile
+    import librosa
+    from services import karaoke_video as video
+
+    durations = {"original.wav": 5, "backing.wav": 5, "short.wav": 4}
+    mixes = {name.split(".")[0]: AudioMix(name) for name in durations}
+    monkeypatch.setattr(librosa, "get_duration", lambda *, path: durations[path])
+    encoded = []
+
+    def render(ffmpeg, mix, content, title, artist, highlight, background, output, **kwargs):
+        encoded.append(mix.backing)
+        output.write_bytes(mix.backing.encode())
+
+    def remix(command, **kwargs):
+        assert command[command.index("-c:v") + 1] == "copy"
+        assert Path(command[command.index("-i") + 1]).read_bytes() == b"original.wav"
+        assert os.path.abspath("backing.wav") in command
+        assert "1:a:0" in command
+        Path(command[-1]).write_bytes(b"remixed")
+
+    monkeypatch.setattr(video, "create_karaoke_video", render)
+    monkeypatch.setattr(subprocess, "run", remix)
+    chart = "#BPM:300\n#GAP:0\n: 0 4 60 Test\nE"
+    archive = tmp_path / "package.zip"
+    video.create_karaoke_bundle("ffmpeg", mixes, chart, "Song", "", "fill", None, tmp_path / "song.mp4",
+                                archive, "Song", [], look=video.DEFAULT_LOOK, layout=video.DEFAULT_LAYOUT,
+                                extras=video.DEFAULT_EXTRAS, annotations={}, singer_names=[])
+    assert encoded == ["original.wav", "short.wav"]
+    with ZipFile(archive) as bundle:
+        assert bundle.read("Song - Karaoke (backing).mp4") == b"remixed"
+        assert bundle.read("Song - Karaoke (short).mp4") == b"short.wav"
+
+
 def test_lyrics_use_absolute_song_time_and_preserve_spaces_between_words():
     timings = [
         syllable("Sing ", 2.0, 2.3),

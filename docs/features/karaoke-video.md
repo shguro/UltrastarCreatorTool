@@ -68,4 +68,6 @@ The video branch starts at export. `services/karaoke_video.py` reads the saved e
 
 The renderer writes temporary ASS subtitles and burns them into the MP4 with FFmpeg. FFmpeg decodes the static background once and reuses the frame for the duration of the video. The short browser preview uses the same renderer, background and audio mix at 480p. The final file covers the duration of the selected mix's primary track and any optional outro. Song-specific video annotations live in the session. Reusable presets live in `karaoke-presets.json` in the app data directory.
 
+When exporting several mixes together, mixes with the same backing-track duration share one encoded video stream. Each MP4 gets its own selected audio mix. Tracks of different lengths receive separate renders so the lyrics and outro follow each track's duration.
+
 The FFmpeg build needs the `ass` filter (libass) and the `libx264` encoder. The FFmpeg packages used in the Windows and macOS release builds provide both. When developing locally, check with `ffmpeg -filters` and `ffmpeg -encoders` if rendering reports a missing filter or encoder.

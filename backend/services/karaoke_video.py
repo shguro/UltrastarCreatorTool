@@ -738,6 +738,18 @@ def _audio_args(mix: AudioMix, start: float) -> tuple[list[str], list[str]]:
     return inputs, ["-filter_complex", filter_graph, "-map", "[mix]"]
 
 
+def _video_audio_args(mix: AudioMix, start: float, outro_seconds: int):
+    inputs, mapping = _audio_args(mix, start)
+    if outro_seconds:
+        if "-filter_complex" in mapping:
+            mapping = ["-filter_complex", mapping[1] + ";[mix]apad[padded]", "-map", "[padded]"]
+        elif "-af" in mapping:
+            mapping[-1] += ",apad"
+        else:
+            mapping += ["-af", "apad"]
+    return inputs, mapping
+
+
 def render_video(ffmpeg: str, mix: AudioMix, subtitles: str, output: Path, duration: float,
                  background: bytes | None = None, *, preview_start: float | None = None,
                  look: VideoLook = DEFAULT_LOOK, layout: VideoLayout = DEFAULT_LAYOUT,
@@ -785,15 +797,7 @@ def render_video(ffmpeg: str, mix: AudioMix, subtitles: str, output: Path, durat
                 filters[-1] += f"[base];movie=logo.png:dec_threads=1[logo];[base][logo]overlay=(W-w)/2:H*0.13:enable='{enable}'"
             if preview_start:
                 filters.append("setpts=PTS-STARTPTS")
-            audio_inputs, audio_map = _audio_args(mix, preview_start or 0)
-            if extras.outro_seconds:
-                if mix.vocals and mix.vocal_percent:
-                    graph = audio_map[1]
-                    audio_map = ["-filter_complex", graph + ";[mix]apad[padded]", "-map", "[padded]"]
-                elif "-af" in audio_map:
-                    audio_map[-1] += ",apad"
-                else:
-                    audio_map += ["-af", "apad"]
+            audio_inputs, audio_map = _video_audio_args(mix, preview_start or 0, extras.outro_seconds)
             command = [
                 ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", "2",
                 *video_input, *audio_inputs,
@@ -934,10 +938,31 @@ def create_karaoke_bundle(ffmpeg, mixes, content, title, artist, highlight, back
     modes = list(mixes)
     with TemporaryDirectory(prefix="karaoke-package-", dir=output.parent) as temp:
         work = Path(temp)
+        rendered = {}
         for mode, mix in mixes.items():
-            create_karaoke_video(ffmpeg, mix, content, title, artist, highlight, background, work / f"{mode}.mp4",
+            duration = librosa.get_duration(path=mix.backing)
+            destination = work / f"{mode}.mp4"
+            if duration in rendered:
+                # The lyric timeline and artwork are identical for mixes of the same length.
+                inputs, mapping = _video_audio_args(mix, 0, extras.outro_seconds)
+                command = [ffmpeg, "-nostdin", "-v", "error", "-i", str(rendered[duration]), *inputs,
+                           "-map", "0:v:0", *mapping, "-c:v", "copy", "-c:a", "aac", "-b:a", "256k",
+                           "-ar", "48000", "-ac", "2", "-movflags", "+faststart", "-shortest",
+                           "-t", str(round(duration * 100) / 100 + extras.outro_seconds), str(destination)]
+                try:
+                    subprocess.run(command, capture_output=True, check=True, timeout=3600)
+                except subprocess.CalledProcessError as error:
+                    details = error.stderr.decode("utf-8", errors="replace").strip()
+                    raise ExportTargetError(f"Couldn't export the {mode} mix. {details[-600:]}") from error
+                except subprocess.TimeoutExpired as error:
+                    raise ExportTargetError(f"Exporting the {mode} mix took too long.") from error
+                except OSError as error:
+                    raise ExportTargetError(f"Couldn't write the {mode} mix. {error}") from error
+                continue
+            create_karaoke_video(ffmpeg, mix, content, title, artist, highlight, background, destination,
                                  look=look, layout=layout, extras=extras, annotations=annotations, singer_names=singer_names,
                                  cover=cover)
+            rendered[duration] = destination
         if len(modes) > 1 or attachments:
             tracks = chart_tracks(content)
             phrases = describe_phrases(tracks)

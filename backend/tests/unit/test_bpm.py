@@ -16,3 +16,14 @@ def test_chart_bpm_lands_near_600_by_doubling_or_halving(bpm, expected):
 def test_chart_bpm_keeps_a_missing_bpm():
     from services.bpm_detection import chart_bpm
     assert chart_bpm(0) == 0
+
+
+def test_audio_duration_reads_file_metadata(tmp_path, monkeypatch):
+    import soundfile as sf
+    import numpy as np
+    from services import bpm_detection
+
+    path = tmp_path / "duration.wav"
+    sf.write(path, np.zeros(48001, dtype=np.float32), 48000)
+    monkeypatch.setattr(bpm_detection.librosa, "load", lambda *args, **kwargs: pytest.fail("Decoded audio"))
+    assert bpm_detection.get_audio_duration(str(path)) == 48001 / 48000

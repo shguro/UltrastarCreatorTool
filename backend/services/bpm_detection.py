@@ -320,8 +320,7 @@ def _compute_grid_error(times_ms, gap_ms, ultrastar_bpm):
 
 def get_audio_duration(audio_path: str) -> float:
     """Get the duration of an audio file in seconds."""
-    y, sr = librosa.load(audio_path, sr=22050)
-    return librosa.get_duration(y=y, sr=sr)
+    return librosa.get_duration(path=audio_path)
 
 
 CHART_BPM_TARGET = 600.0

@@ -37,6 +37,26 @@ class SeparationMemoryError(RuntimeError):
     pass
 
 
+def _memory_message() -> str:
+    message = "Mel-Band RoFormer could not allocate memory for separation."
+    if os.name == "nt":
+        import ctypes
+
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32),
+                        *[(name, ctypes.c_uint64) for name in (
+                            "physical", "available_physical", "commit", "available_commit",
+                            "virtual", "available_virtual", "extended")]]
+
+        status = MemoryStatus()
+        status.length = ctypes.sizeof(status)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            message += (f" Windows reports {status.available_physical / 2**30:.1f} GiB available RAM and "
+                        f"{status.available_commit / 2**30:.1f} GiB available commit for this process."
+                        " Check Task Manager > Performance > Memory > Committed and the paging file settings.")
+    return message + " Close memory-heavy apps and retry, or choose standard separation (Demucs)."
+
+
 _inference_lock = Lock()
 _WINDOW = (0.5 - 0.5 * np.cos(2 * np.pi * np.arange(N_FFT) / N_FFT)).astype(np.float32)   # periodic Hann
 
@@ -73,13 +93,14 @@ def _session(model_path: str):
     # Avoid keeping large arena blocks or reserving a contiguous memory pattern for these chunks.
     options.enable_cpu_mem_arena = False
     options.enable_mem_pattern = False
-    options.intra_op_num_threads = min(4, os.cpu_count() or 1)
+    options.intra_op_num_threads = min(16, os.cpu_count() or 1)
     return ort.InferenceSession(model_path, sess_options=options, providers=["CPUExecutionProvider"])
 
 
 def run_chunk(session, left: np.ndarray, right: np.ndarray) -> tuple:
     specs = [stft(left), stft(right)]
-    data = np.stack([specs[0].real.T, specs[0].imag.T, specs[1].real.T, specs[1].imag.T])[None].astype(np.float32)
+    data = np.stack([specs[0].real.T, specs[0].imag.T, specs[1].real.T, specs[1].imag.T], dtype=np.float32)[None]
+    del specs
     out = session.run(["stems_spec"], {"mix_spec": data})[0].reshape(4, BINS, FRAMES)
     return istft((out[0] + 1j * out[1]).T), istft((out[2] + 1j * out[3]).T)
 
@@ -112,10 +133,7 @@ def separate(model_path: str, left: np.ndarray, right: np.ndarray,
         if isinstance(error, MemoryError) or any(message in details for message in (
             "failed to allocate memory", "cannot allocate memory", "out of memory", "bad allocation", "bad_alloc",
         )):
-            raise SeparationMemoryError(
-                "Mel-Band RoFormer ran out of available memory. Close other memory-heavy apps and try again, "
-                "or choose standard separation (Demucs)."
-            ) from error
+            raise SeparationMemoryError(_memory_message()) from error
         raise
     finally:
         del session
@@ -126,9 +144,7 @@ def _separate_chunks(session, left, right, on_progress, cancelled):
     length = len(left)
     border = CHUNK - STEP
     offset = border if length > 2 * border else 0
-    if offset:
-        left, right = _reflect(left, border), _reflect(right, border)
-    total = len(left)
+    total = length + 2 * offset
     result = np.zeros((2, total), np.float32)
     weight = np.zeros(total, np.float32)
     starts = list(range(0, total, STEP))
@@ -136,7 +152,17 @@ def _separate_chunks(session, left, right, on_progress, cancelled):
         if cancelled and cancelled():
             raise Cancelled()
         end = min(start + CHUNK, total)
-        piece = lambda x: np.pad(x[start:end], (0, CHUNK - (end - start)))
+        def piece(x):
+            # Only materialize reflected samples in the two boundary regions.
+            lo, hi = start - offset, end - offset
+            if lo < 0 or hi > length:
+                indices = np.arange(lo, hi)
+                indices = np.where(indices < 0, -indices, indices)
+                samples = x[np.where(indices >= length, 2 * length - 2 - indices, indices)]
+            else:
+                samples = x[lo:hi]
+            return samples if len(samples) == CHUNK else np.pad(samples, (0, CHUNK - len(samples)))
+
         vl, vr = run_chunk(session, piece(left), piece(right))
         window = _chunk_window(start == 0, start + CHUNK >= total)[:end - start]
         result[0, start:end] += vl[:end - start] * window
@@ -194,19 +220,31 @@ def separate_vocals(mix_path: str, output_dir: str, models_dir: str,
                     cancelled: Optional[Callable[[], bool]] = None) -> tuple:
     """Like services/vocal_separation.separate_vocals, with Mel-Band RoFormer: (vocals, instrumental) WAVs in
     `output_dir`, named after the mix. The instrumental is the mix minus the vocals (the model gives vocals only)."""
-    import librosa
     import soundfile as sf
-    audio, _ = librosa.load(mix_path, sr=SAMPLE_RATE, mono=False)
+    try:
+        native_rate = sf.info(mix_path).samplerate
+    except sf.LibsndfileError:
+        native_rate = None
+    if native_rate == SAMPLE_RATE:
+        audio = sf.read(mix_path, dtype="float32", always_2d=True)[0].T
+    else:
+        import librosa
+        audio, _ = librosa.load(mix_path, sr=SAMPLE_RATE, mono=False)
     if audio.ndim == 1:
-        audio = np.stack([audio, audio])
+        audio = audio[None, :]
+    if len(audio) == 1:
+        audio = np.broadcast_to(audio, (2, audio.shape[1]))
     audio = audio[:2].astype(np.float32, copy=False)
     left, right = separate(model_path(models_dir), audio[0], audio[1], on_progress, cancelled)
-    vocals = np.stack([left, right], axis=1)
     stem = os.path.splitext(os.path.basename(mix_path))[0]
     vocal_path = os.path.join(output_dir, f"{stem}_vocals.wav")
     instrumental_path = os.path.join(output_dir, f"{stem}_no_vocals.wav")
-    sf.write(vocal_path, vocals, SAMPLE_RATE)
-    sf.write(instrumental_path, audio.T - vocals, SAMPLE_RATE)
+    with sf.SoundFile(vocal_path, "w", SAMPLE_RATE, 2) as voice, sf.SoundFile(instrumental_path, "w", SAMPLE_RATE, 2) as backing:
+        for start in range(0, len(left), CHUNK):
+            end = start + CHUNK
+            vocals = np.column_stack((left[start:end], right[start:end]))
+            voice.write(vocals)
+            backing.write(audio[:, start:end].T - vocals)
     return vocal_path, instrumental_path
 
 
